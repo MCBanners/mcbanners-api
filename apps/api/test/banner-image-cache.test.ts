@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { MemoryCache } from "@mcbanners/cache";
 import {
+  AUTHORITATIVE_SOURCE_MISSING,
   bannerModelDigest,
   bannerModelToken,
   getOrRenderBannerImage,
@@ -45,7 +46,7 @@ describe("banner image freshness", () => {
     try {
       const absent = async () => {
         requests += 1;
-        return null;
+        return AUTHORITATIVE_SOURCE_MISSING;
       };
       expect((await getSourceWithFreshness(cache, "source", absent)).value).toBeNull();
       expect((await getSourceWithFreshness(cache, "source", absent)).value).toBeNull();
@@ -63,6 +64,20 @@ describe("banner image freshness", () => {
     } finally {
       Date.now = realNow;
     }
+  });
+
+  it("does not cache unclassified null results", async () => {
+    const cache = new MemoryCache({ ttlMs: 60_000 });
+    let requests = 0;
+    const unavailable = async () => {
+      requests += 1;
+      return null;
+    };
+
+    expect((await getSourceWithFreshness(cache, "source", unavailable)).value).toBeNull();
+    expect((await getSourceWithFreshness(cache, "source", unavailable)).value).toBeNull();
+    expect(requests).toBe(2);
+    expect(cache.stats().sets).toBe(0);
   });
 
   it("does not negative-cache transient source failures and recovers on retry", async () => {

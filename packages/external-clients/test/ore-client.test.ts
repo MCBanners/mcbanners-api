@@ -173,6 +173,20 @@ describe("OreResourceClient", () => {
     expect(result?.resource.logoBase64).toBeNull();
   });
 
+  it("does not classify an empty project list as missing author", async () => {
+    const mockFetch = makeMockFetch({
+      [`${ORE_BASE}/authenticate`]: { status: 200, body: AUTH_JSON },
+      [`${ORE_BASE}/projects?owner=plugindev`]: {
+        status: 200,
+        body: JSON.stringify({ result: [] })
+      }
+    });
+
+    const client = new OreResourceClient({}, mockFetch);
+    expect(await client.lookupAuthorBannerData("PluginDev")).toEqual({ kind: "unavailable" });
+    expect(await client.getAuthorBannerData("PluginDev")).toBeNull();
+  });
+
   it("two separate instances do not share session state", async () => {
     let authCalls = 0;
 

@@ -41,16 +41,31 @@ const minecraftAdapter = isDev
 
 const { cacheTtl } = runtimeConfig;
 const mcStatusCache = new MemoryCache({ ttlMs: cacheTtl.minecraftStatusMs, maxEntries: 500 });
-const bannerRenderImageCache = new MemoryCache({
-  ttlMs: Math.max(
-    cacheTtl.serverBannerImageMs,
-    cacheTtl.resourceBannerImageMs,
-    cacheTtl.authorBannerImageMs,
-    cacheTtl.memberBannerImageMs,
-    cacheTtl.teamBannerImageMs
-  ),
-  maxEntries: 200,
-  maxBytes: 50_000_000
+// Each family keeps its configured TTL while the combined image budget stays at 200 entries/50 MB.
+const serverBannerImageCache = new MemoryCache({
+  ttlMs: cacheTtl.serverBannerImageMs,
+  maxEntries: 40,
+  maxBytes: 10_000_000
+});
+const resourceBannerImageCache = new MemoryCache({
+  ttlMs: cacheTtl.resourceBannerImageMs,
+  maxEntries: 40,
+  maxBytes: 10_000_000
+});
+const authorBannerImageCache = new MemoryCache({
+  ttlMs: cacheTtl.authorBannerImageMs,
+  maxEntries: 40,
+  maxBytes: 10_000_000
+});
+const memberBannerImageCache = new MemoryCache({
+  ttlMs: cacheTtl.memberBannerImageMs,
+  maxEntries: 40,
+  maxBytes: 10_000_000
+});
+const teamBannerImageCache = new MemoryCache({
+  ttlMs: cacheTtl.teamBannerImageMs,
+  maxEntries: 40,
+  maxBytes: 10_000_000
 });
 const resourceDataCache = new MemoryCache({
   ttlMs: cacheTtl.marketplaceResourceMs,
@@ -89,6 +104,26 @@ const savedBannerRepository: SavedBannerRepository | null =
   savedBannerDb === null ? null : createSavedBannerRepository(savedBannerDb);
 
 const startTime = Date.now();
+const bannerImageStats = () => {
+  const stats = [
+    serverBannerImageCache.stats(),
+    resourceBannerImageCache.stats(),
+    authorBannerImageCache.stats(),
+    memberBannerImageCache.stats(),
+    teamBannerImageCache.stats()
+  ];
+  return stats.reduce(
+    (total, current) => ({
+      hits: total.hits + current.hits,
+      misses: total.misses + current.misses,
+      sets: total.sets + current.sets,
+      deletes: total.deletes + current.deletes,
+      evictions: total.evictions + current.evictions,
+      coalesced: total.coalesced + current.coalesced
+    }),
+    { hits: 0, misses: 0, sets: 0, deletes: 0, evictions: 0, coalesced: 0 }
+  );
+};
 
 const appMetrics: AppMetrics | undefined = runtimeConfig.metricsEnabled
   ? {
@@ -96,7 +131,12 @@ const appMetrics: AppMetrics | undefined = runtimeConfig.metricsEnabled
         uptimeSeconds: Math.floor((Date.now() - startTime) / 1000),
         caches: {
           mcStatus: mcStatusCache.stats(),
-          bannerRenderImage: bannerRenderImageCache.stats(),
+          bannerRenderImage: bannerImageStats(),
+          serverBannerImage: serverBannerImageCache.stats(),
+          resourceBannerImage: resourceBannerImageCache.stats(),
+          authorBannerImage: authorBannerImageCache.stats(),
+          memberBannerImage: memberBannerImageCache.stats(),
+          teamBannerImage: teamBannerImageCache.stats(),
           resourceData: resourceDataCache.stats(),
           authorData: authorDataCache.stats(),
           memberData: memberDataCache.stats(),
@@ -121,7 +161,13 @@ const app = createApp(
   resourceClients,
   {
     mcStatus: mcStatusCache,
-    bannerRenderImage: bannerRenderImageCache,
+    bannerRenderImages: {
+      server: serverBannerImageCache,
+      resource: resourceBannerImageCache,
+      author: authorBannerImageCache,
+      member: memberBannerImageCache,
+      team: teamBannerImageCache
+    },
     resourceData: resourceDataCache,
     authorData: authorDataCache,
     memberData: memberDataCache,

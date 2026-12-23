@@ -16,10 +16,12 @@ import type { MemoryCache } from "@mcbanners/cache";
 import { type AuthorClient, normalizeResourceId } from "@mcbanners/external-clients";
 import { Hono } from "hono";
 import {
+  AUTHORITATIVE_SOURCE_MISSING,
   bannerImageResponse,
   bannerModelToken,
   buildBannerRenderCacheKey,
   getBannerImageRemainingTtlMs,
+  getOrCreateBannerRenderOptions,
   getOrRenderBannerImage,
   getSourceWithFreshness
 } from "./banner-image-cache";
@@ -42,15 +44,22 @@ export const buildAuthorBannerCacheKey = (
   id: string,
   outputType: string,
   rawQuery: Record<string, string>,
-  model: unknown = null
+  model: unknown = null,
+  sourceToken?: symbol
 ): string => {
+  const options = getOrCreateBannerRenderOptions("author", rawQuery, () => ({
+    settings: parseAuthorBannerSettings(rawQuery),
+    style: parseBannerStyleSettings(rawQuery) ?? undefined,
+    canonicalStyle: canonicalizeBannerStyleSettings(rawQuery)
+  }));
   return buildBannerRenderCacheKey({
     family: "author",
     entity: [platform.toLowerCase(), normalizeResourceId(platform, id)],
     format: outputType,
-    settings: parseAuthorBannerSettings(rawQuery),
-    style: canonicalizeBannerStyleSettings(rawQuery),
-    model
+    settings: options.settings,
+    style: options.canonicalStyle,
+    model,
+    sourceToken
   });
 };
 
@@ -83,7 +92,17 @@ export const createAuthorBannerRoute = (
       client === undefined
         ? Promise.resolve(null)
         : getSourceWithFreshness(authorCache, sourceKey, () =>
-            client.getAuthorBannerData(normalizedId)
+            client.lookupAuthorBannerData === undefined
+              ? client.getAuthorBannerData(normalizedId)
+              : client
+                  .lookupAuthorBannerData(normalizedId)
+                  .then((result) =>
+                    result.kind === "absent"
+                      ? AUTHORITATIVE_SOURCE_MISSING
+                      : result.kind === "found"
+                        ? result.data
+                        : null
+                  )
           ).then(({ value }) => value);
 
     if (action === "isValid") {
@@ -113,14 +132,29 @@ export const createAuthorBannerRoute = (
     const { value: data, token: sourceToken } = await getSourceWithFreshness(
       authorCache,
       sourceKey,
-      () => client.getAuthorBannerData(normalizedId)
+      () =>
+        client.lookupAuthorBannerData === undefined
+          ? client.getAuthorBannerData(normalizedId)
+          : client
+              .lookupAuthorBannerData(normalizedId)
+              .then((result) =>
+                result.kind === "absent"
+                  ? AUTHORITATIVE_SOURCE_MISSING
+                  : result.kind === "found"
+                    ? result.data
+                    : null
+              )
     );
     if (data === null) return c.body(null, 404);
 
     ensureFonts();
 
-    const style = parseBannerStyleSettings(rawQuery) ?? undefined;
-    const settings = parseAuthorBannerSettings(rawQuery);
+    const options = getOrCreateBannerRenderOptions("author", rawQuery, () => ({
+      settings: parseAuthorBannerSettings(rawQuery),
+      style: parseBannerStyleSettings(rawQuery) ?? undefined,
+      canonicalStyle: canonicalizeBannerStyleSettings(rawQuery)
+    }));
+    const { settings, style } = options;
 
     const renderBanner = async (): Promise<Buffer> => {
       const nodes = buildAuthorBannerNodes(data, settings, style);
@@ -131,7 +165,14 @@ export const createAuthorBannerRoute = (
       return outputType === "jpg" ? encodeJpg(surface) : encodePng(surface);
     };
 
-    const imageKey = buildAuthorBannerCacheKey(platform, normalizedId, outputType, rawQuery, data);
+    const imageKey = buildAuthorBannerCacheKey(
+      platform,
+      normalizedId,
+      outputType,
+      rawQuery,
+      data,
+      sourceToken
+    );
     const imageToken = bannerModelToken(imageKey);
     const readModelFreshness = () => {
       const current = readSourceFreshness();

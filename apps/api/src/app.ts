@@ -27,6 +27,14 @@ export interface AppCaches {
   bannerImage?: MemoryCache;
   /** Shared content-addressed cache for direct and saved rendered banners. */
   bannerRenderImage?: MemoryCache;
+  /** Per-family content-addressed caches shared by direct and saved routes. */
+  bannerRenderImages?: {
+    readonly server?: MemoryCache;
+    readonly resource?: MemoryCache;
+    readonly author?: MemoryCache;
+    readonly member?: MemoryCache;
+    readonly team?: MemoryCache;
+  };
   /** In-memory cache for marketplace resource data responses (TTL 900 s). */
   resourceData?: MemoryCache;
   /** In-memory cache for rendered resource banner image Buffers (TTL 300 s). */
@@ -186,22 +194,29 @@ export const createApp = (
 
   // Public compatibility route — matches legacy banner-api GET /server/:host/:port/...
   const sharedBannerImageCache = caches?.bannerRenderImage;
+  const renderImageCaches = caches?.bannerRenderImages;
   app.route(
     "/banner/server",
-    createServerBannerRoute(mcAdapter, sharedBannerImageCache ?? caches?.bannerImage)
+    createServerBannerRoute(
+      mcAdapter,
+      renderImageCaches?.server ?? sharedBannerImageCache ?? caches?.bannerImage
+    )
   );
 
   // Internal dev alias (not part of the public API contract)
   app.route(
     "/server",
-    createServerBannerRoute(mcAdapter, sharedBannerImageCache ?? caches?.bannerImage)
+    createServerBannerRoute(
+      mcAdapter,
+      renderImageCaches?.server ?? sharedBannerImageCache ?? caches?.bannerImage
+    )
   );
 
   app.route(
     "/banner/resource",
     createResourceBannerRoute(
       resourceClients,
-      sharedBannerImageCache ?? caches?.resourceBannerImage,
+      renderImageCaches?.resource ?? sharedBannerImageCache ?? caches?.resourceBannerImage,
       caches?.resourceData
     )
   );
@@ -211,7 +226,7 @@ export const createApp = (
     createAuthorBannerRoute(
       authorClients ?? {},
       caches?.authorData,
-      sharedBannerImageCache ?? caches?.authorBannerImage
+      renderImageCaches?.author ?? sharedBannerImageCache ?? caches?.authorBannerImage
     )
   );
 
@@ -220,7 +235,7 @@ export const createApp = (
     createMemberBannerRoute(
       memberClients ?? {},
       caches?.memberData,
-      sharedBannerImageCache ?? caches?.memberBannerImage
+      renderImageCaches?.member ?? sharedBannerImageCache ?? caches?.memberBannerImage
     )
   );
 
@@ -229,7 +244,7 @@ export const createApp = (
     createTeamBannerRoute(
       teamClients ?? {},
       caches?.teamData,
-      sharedBannerImageCache ?? caches?.teamBannerImage
+      renderImageCaches?.team ?? sharedBannerImageCache ?? caches?.teamBannerImage
     )
   );
 
@@ -249,6 +264,7 @@ export const createApp = (
           ...(caches?.savedBannerData && { savedBannerData: caches.savedBannerData }),
           ...(caches?.savedBannerImage && { savedBannerImage: caches.savedBannerImage }),
           ...(sharedBannerImageCache && { bannerRenderImage: sharedBannerImageCache }),
+          ...(renderImageCaches && { bannerRenderImages: renderImageCaches }),
           ...(caches?.savedBannerImageTtl && {
             savedBannerImageTtl: caches.savedBannerImageTtl
           }),

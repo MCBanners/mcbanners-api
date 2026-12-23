@@ -196,6 +196,21 @@ describe("SpigotResourceClient", () => {
     const client = new SpigotResourceClient({}, mockFetch);
     const result = await client.getResourceBannerData("99999");
     expect(result).toBeNull();
+    expect(await client.lookupResourceBannerData("99999")).toEqual({ kind: "absent" });
+  });
+
+  it("does not classify a missing later author page as an authoritative author miss", async () => {
+    const mockFetch = makeMockFetch({
+      [`${SPIGOT_ACTION_BASE}getAuthor&id=1`]: { status: 200, body: AUTHOR_JSON },
+      [`${SPIGOT_ACTION_BASE}getResourcesByAuthor&id=1&page=1`]: {
+        status: 200,
+        body: JSON.stringify([authorResource("a", "10", "2")])
+      },
+      [`${SPIGOT_ACTION_BASE}getResourcesByAuthor&id=1&page=2`]: { status: 404, body: "" }
+    });
+    const client = new SpigotResourceClient({}, mockFetch);
+    expect(await client.lookupAuthorBannerData("1")).toEqual({ kind: "unavailable" });
+    expect(await client.getAuthorBannerData("1")).toBeNull();
   });
 
   it("throws on malformed JSON", async () => {

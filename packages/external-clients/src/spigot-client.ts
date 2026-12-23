@@ -1,7 +1,15 @@
 import type { AuthorBannerData, ResourceBannerData } from "@mcbanners/banner-renderer";
 import { z } from "zod";
 import { type FetchFn, fetchImageBase64, fetchJson, type HttpClientOptions } from "./http-client";
-import type { AuthorClient, ResourceClient } from "./resource-client";
+import {
+  type AuthorClient,
+  absent,
+  type ClientLookupResult,
+  found,
+  legacyValue,
+  type ResourceClient,
+  unavailable
+} from "./resource-client";
 import { normalizeResourceId } from "./resource-id";
 
 const SPIGOT_BASE_URL = "https://api.spigotmc.org/simple/0.2/index.php?action=";
@@ -55,6 +63,10 @@ export class SpigotResourceClient implements ResourceClient, AuthorClient {
   ) {}
 
   async getResourceBannerData(id: string): Promise<ResourceBannerData | null> {
+    return legacyValue(await this.lookupResourceBannerData(id));
+  }
+
+  async lookupResourceBannerData(id: string): Promise<ClientLookupResult<ResourceBannerData>> {
     const resourceId = normalizeResourceId("SPIGOT", id);
     const resource = await fetchJson(
       `${SPIGOT_BASE_URL}getResource&id=${encodeURIComponent(resourceId)}`,
@@ -62,7 +74,7 @@ export class SpigotResourceClient implements ResourceClient, AuthorClient {
       this.options,
       this.fetchFn
     );
-    if (resource === null) return null;
+    if (resource === null) return absent;
 
     const iconUrl = resource.icon_link.split("?")[0] ?? "";
     const logoBase64 = iconUrl ? await fetchImageBase64(iconUrl, this.options, this.fetchFn) : null;
@@ -78,7 +90,7 @@ export class SpigotResourceClient implements ResourceClient, AuthorClient {
         }
       : null;
 
-    return {
+    return found({
       resource: {
         name: resource.title,
         logoBase64: logoBase64 ?? null,
@@ -89,10 +101,14 @@ export class SpigotResourceClient implements ResourceClient, AuthorClient {
       },
       author: { name: resource.author.username },
       backend: "SPIGOT"
-    };
+    });
   }
 
   async getAuthorBannerData(id: string): Promise<AuthorBannerData | null> {
+    return legacyValue(await this.lookupAuthorBannerData(id));
+  }
+
+  async lookupAuthorBannerData(id: string): Promise<ClientLookupResult<AuthorBannerData>> {
     const authorId = normalizeResourceId("SPIGOT", id);
     const author = await fetchJson(
       `${SPIGOT_BASE_URL}getAuthor&id=${encodeURIComponent(authorId)}`,
@@ -100,10 +116,10 @@ export class SpigotResourceClient implements ResourceClient, AuthorClient {
       this.options,
       this.fetchFn
     );
-    if (author === null) return null;
+    if (author === null) return absent;
 
     const resources = await this.getAllResourcesByAuthor(authorId);
-    if (resources === null) return null;
+    if (resources === null) return unavailable;
 
     const logoUrl = author.avatar.split("?")[0] ?? "";
     const logoBase64 = logoUrl ? await fetchImageBase64(logoUrl, this.options, this.fetchFn) : null;
@@ -115,7 +131,7 @@ export class SpigotResourceClient implements ResourceClient, AuthorClient {
       { downloads: 0, reviews: 0 }
     );
 
-    return {
+    return found({
       author: {
         name: author.username,
         resourceCount:
@@ -126,7 +142,7 @@ export class SpigotResourceClient implements ResourceClient, AuthorClient {
         reviews: totals.reviews
       },
       backend: "SPIGOT"
-    };
+    });
   }
 
   private async getAllResourcesByAuthor(

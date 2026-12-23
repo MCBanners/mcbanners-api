@@ -21,6 +21,7 @@ import {
   bannerModelToken,
   buildBannerRenderCacheKey,
   getBannerImageRemainingTtlMs,
+  getOrCreateBannerRenderOptions,
   getOrRenderBannerImage
 } from "./banner-image-cache";
 
@@ -43,15 +44,22 @@ const buildBannerCacheKey = (
   port: number,
   outputType: string,
   rawQuery: Record<string, string>,
-  model: unknown
+  model: unknown,
+  sourceToken?: symbol
 ): string => {
+  const options = getOrCreateBannerRenderOptions("server", rawQuery, () => ({
+    settings: parseServerBannerSettings(rawQuery),
+    style: parseBannerStyleSettings(rawQuery) ?? undefined,
+    canonicalStyle: canonicalizeBannerStyleSettings(rawQuery)
+  }));
   return buildBannerRenderCacheKey({
     family: "server",
     entity: [host.toLowerCase(), port],
     format: outputType,
-    settings: parseServerBannerSettings(rawQuery),
-    style: canonicalizeBannerStyleSettings(rawQuery),
-    model
+    settings: options.settings,
+    style: options.canonicalStyle,
+    model,
+    sourceToken
   });
 };
 
@@ -120,10 +128,21 @@ export const createServerBannerRoute = (
     if (status === null) return c.body(null, 404);
 
     ensureFonts();
-    const style = parseBannerStyleSettings(rawQuery) ?? undefined;
-    const settings = parseServerBannerSettings(rawQuery);
+    const options = getOrCreateBannerRenderOptions("server", rawQuery, () => ({
+      settings: parseServerBannerSettings(rawQuery),
+      style: parseBannerStyleSettings(rawQuery) ?? undefined,
+      canonicalStyle: canonicalizeBannerStyleSettings(rawQuery)
+    }));
+    const { settings, style } = options;
     const data = mapStatusToServerBannerData(status);
-    const imageKey = buildBannerCacheKey(host, port, outputType, rawQuery, data);
+    const imageKey = buildBannerCacheKey(
+      host,
+      port,
+      outputType,
+      rawQuery,
+      data,
+      statusResult.token
+    );
     const imageToken = bannerModelToken(imageKey);
 
     const renderBanner = async (): Promise<Buffer> => {

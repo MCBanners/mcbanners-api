@@ -55,6 +55,24 @@ describe("GET /banner/author/:platform/:id/isValid", () => {
     expect(await missing.json()).toEqual({ valid: false });
     expect(await unknown.json()).toEqual({ valid: false });
   });
+
+  it("short-caches only a typed authoritative absence", async () => {
+    const client = new FixtureAuthorClient(null);
+    const classified = Object.assign(client, {
+      lookupAuthorBannerData: async (id: string) => {
+        client.calls.push(id);
+        return { kind: "absent" as const };
+      }
+    });
+    const authorData = new MemoryCache({ ttlMs: 60_000, maxEntries: 10 });
+    const app = makeApp({ SPIGOT: classified }, { authorData });
+
+    await app.request("/banner/author/spigot/missing/isValid");
+    await app.request("/banner/author/spigot/missing/isValid");
+
+    expect(client.calls).toEqual(["missing"]);
+    expect(authorData.stats().sets).toBe(1);
+  });
 });
 
 describe("GET /banner/author/:platform/:id/banner", () => {

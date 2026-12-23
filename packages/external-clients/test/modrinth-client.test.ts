@@ -84,6 +84,7 @@ describe("ModrinthResourceClient", () => {
     const client = new ModrinthResourceClient({}, mockFetch);
     const result = await client.getResourceBannerData("nonexistent");
     expect(result).toBeNull();
+    expect(await client.lookupResourceBannerData("nonexistent")).toEqual({ kind: "absent" });
   });
 
   it("returns null when members endpoint returns empty array", async () => {
@@ -95,6 +96,16 @@ describe("ModrinthResourceClient", () => {
     const client = new ModrinthResourceClient({}, mockFetch);
     const result = await client.getResourceBannerData("sodium");
     expect(result).toBeNull();
+    expect(await client.lookupResourceBannerData("sodium")).toEqual({ kind: "unavailable" });
+  });
+
+  it("does not classify a missing members endpoint as a missing project", async () => {
+    const mockFetch = makeMockFetch({
+      [`${MODRINTH_BASE}/project/sodium`]: { status: 200, body: PROJECT_JSON },
+      [`${MODRINTH_BASE}/project/sodium/members`]: { status: 404, body: "" }
+    });
+    const client = new ModrinthResourceClient({}, mockFetch);
+    expect(await client.lookupResourceBannerData("sodium")).toEqual({ kind: "unavailable" });
   });
 
   it("returns null when members endpoint fails (404)", async () => {

@@ -1,7 +1,15 @@
 import type { AuthorBannerData, ResourceBannerData } from "@mcbanners/banner-renderer";
 import { z } from "zod";
 import { type FetchFn, fetchImageBase64, fetchJson, type HttpClientOptions } from "./http-client";
-import type { AuthorClient, ResourceClient } from "./resource-client";
+import {
+  type AuthorClient,
+  absent,
+  type ClientLookupResult,
+  found,
+  legacyValue,
+  type ResourceClient,
+  unavailable
+} from "./resource-client";
 import { normalizeResourceId } from "./resource-id";
 
 const ORE_BASE_URL = "https://ore.spongepowered.org/api/v2";
@@ -55,8 +63,12 @@ export class OreResourceClient implements ResourceClient, AuthorClient {
   ) {}
 
   async getResourceBannerData(id: string): Promise<ResourceBannerData | null> {
+    return legacyValue(await this.lookupResourceBannerData(id));
+  }
+
+  async lookupResourceBannerData(id: string): Promise<ClientLookupResult<ResourceBannerData>> {
     const token = await this.ensureSession();
-    if (token === null) return null;
+    if (token === null) return unavailable;
 
     // Java: pluginId.toLowerCase(Locale.ROOT)
     const pluginId = normalizeResourceId("ORE", id);
@@ -67,13 +79,13 @@ export class OreResourceClient implements ResourceClient, AuthorClient {
       this.options,
       this.makeAuthFetchFn(token)
     );
-    if (project === null) return null;
+    if (project === null) return absent;
 
     const logoBase64 = project.icon_url
       ? await fetchImageBase64(project.icon_url, this.options, this.fetchFn)
       : null;
 
-    return {
+    return found({
       resource: {
         name: project.name,
         logoBase64: logoBase64 ?? null,
@@ -84,12 +96,16 @@ export class OreResourceClient implements ResourceClient, AuthorClient {
       },
       author: { name: project.namespace.owner },
       backend: "ORE"
-    };
+    });
   }
 
   async getAuthorBannerData(id: string): Promise<AuthorBannerData | null> {
+    return legacyValue(await this.lookupAuthorBannerData(id));
+  }
+
+  async lookupAuthorBannerData(id: string): Promise<ClientLookupResult<AuthorBannerData>> {
     const token = await this.ensureSession();
-    if (token === null) return null;
+    if (token === null) return unavailable;
 
     const authorId = normalizeResourceId("ORE", id);
     const data = await fetchJson(
@@ -98,7 +114,8 @@ export class OreResourceClient implements ResourceClient, AuthorClient {
       this.options,
       this.makeAuthFetchFn(token)
     );
-    if (data === null || data.result.length === 0) return null;
+    if (data === null) return absent;
+    if (data.result.length === 0) return unavailable;
 
     const totals = data.result.reduce(
       (acc, project) => ({
@@ -113,7 +130,7 @@ export class OreResourceClient implements ResourceClient, AuthorClient {
       this.fetchFn
     );
 
-    return {
+    return found({
       author: {
         name: data.result[0]?.namespace.owner ?? authorId,
         resourceCount: data.result.length,
@@ -123,7 +140,7 @@ export class OreResourceClient implements ResourceClient, AuthorClient {
         reviews: null
       },
       backend: "ORE"
-    };
+    });
   }
 
   /** Returns a valid session token, authenticating if the cached session is expired or absent. */

@@ -143,6 +143,13 @@ interface SavedBannerCaches {
   readonly savedBannerData?: MemoryCache;
   readonly savedBannerImage?: MemoryCache;
   readonly bannerRenderImage?: MemoryCache;
+  readonly bannerRenderImages?: {
+    readonly server?: MemoryCache;
+    readonly resource?: MemoryCache;
+    readonly author?: MemoryCache;
+    readonly member?: MemoryCache;
+    readonly team?: MemoryCache;
+  };
   readonly resourceData?: MemoryCache;
   readonly authorData?: MemoryCache;
   readonly memberData?: MemoryCache;
@@ -424,7 +431,7 @@ export class SavedBannerRecallService {
     sourceToken: symbol | undefined,
     render: () => Promise<Buffer>
   ): Promise<Buffer> {
-    const cache = this.caches.bannerRenderImage;
+    const cache = this.renderImageCacheFor(row);
     if (cache === undefined) return render();
     const imageToken = bannerModelToken(key);
     const readFreshness = () => {
@@ -449,6 +456,24 @@ export class SavedBannerRecallService {
     );
     this.rememberImageSource(image, sourceToken);
     return image;
+  }
+
+  private renderImageCacheFor(row: SavedBannerRow): MemoryCache | undefined {
+    const familyCaches = this.caches.bannerRenderImages;
+    if (familyCaches === undefined) return this.caches.bannerRenderImage;
+    try {
+      const type = decodeBannerTypeOrdinal(row.type);
+      if (type === "MINECRAFT_SERVER") return familyCaches.server ?? this.caches.bannerRenderImage;
+      if (backendForResourceBannerType(type) !== null)
+        return familyCaches.resource ?? this.caches.bannerRenderImage;
+      if (backendForAuthorBannerType(type) !== null)
+        return familyCaches.author ?? this.caches.bannerRenderImage;
+      if (type === "BUILTBYBIT_MEMBER") return familyCaches.member ?? this.caches.bannerRenderImage;
+      if (type === "POLYMART_TEAM") return familyCaches.team ?? this.caches.bannerRenderImage;
+    } catch {
+      return this.caches.bannerRenderImage;
+    }
+    return this.caches.bannerRenderImage;
   }
 
   private async getSourceData<T>(
@@ -564,7 +589,8 @@ export class SavedBannerRecallService {
       format: outputType,
       settings: parsedSettings,
       style: canonicalizeBannerStyleSettings(settings),
-      model: data
+      model: data,
+      sourceToken
     });
     return this.renderContentAddressed(row, key, sourceToken, async () => {
       const nodes = buildServerBannerNodes(data, parsedSettings, style);
@@ -616,7 +642,8 @@ export class SavedBannerRecallService {
       format: outputType,
       settings: parsedSettings,
       style: canonicalizeBannerStyleSettings(settings),
-      model: data
+      model: data,
+      sourceToken
     });
     return this.renderContentAddressed(row, renderKey, sourceToken, async () => {
       const nodes = buildResourceBannerNodes(data, parsedSettings, style);
@@ -668,7 +695,8 @@ export class SavedBannerRecallService {
       format: outputType,
       settings: parsedSettings,
       style: canonicalizeBannerStyleSettings(settings),
-      model: data
+      model: data,
+      sourceToken
     });
     return this.renderContentAddressed(row, renderKey, sourceToken, async () => {
       const nodes = buildAuthorBannerNodes(data, parsedSettings, style);
@@ -718,7 +746,8 @@ export class SavedBannerRecallService {
       format: outputType,
       settings: parsedSettings,
       style: canonicalizeBannerStyleSettings(settings),
-      model: data
+      model: data,
+      sourceToken
     });
     return this.renderContentAddressed(row, renderKey, sourceToken, async () => {
       const nodes = buildMemberBannerNodes(data, parsedSettings, style);
@@ -768,7 +797,8 @@ export class SavedBannerRecallService {
       format: outputType,
       settings: parsedSettings,
       style: canonicalizeBannerStyleSettings(settings),
-      model: data
+      model: data,
+      sourceToken
     });
     return this.renderContentAddressed(row, renderKey, sourceToken, async () => {
       const nodes = buildTeamBannerNodes(data, parsedSettings, style);
@@ -878,7 +908,9 @@ export const createSavedBannerRoute = (
         return image;
       };
       const buf =
-        caches.bannerRenderImage !== undefined || caches.savedBannerImage === undefined
+        caches.bannerRenderImage !== undefined ||
+        caches.bannerRenderImages !== undefined ||
+        caches.savedBannerImage === undefined
           ? await renderSavedBanner()
           : await caches.savedBannerImage.getOrSet(imageCacheKey, renderSavedBanner, {
               isFresh: (image) => image !== null && recall.imageMatchesCurrentSource(row, image),

@@ -1,7 +1,15 @@
 import type { AuthorBannerData, ResourceBannerData } from "@mcbanners/banner-renderer";
 import { z } from "zod";
 import { type FetchFn, fetchImageBase64, fetchJson, type HttpClientOptions } from "./http-client";
-import type { AuthorClient, ResourceClient } from "./resource-client";
+import {
+  type AuthorClient,
+  absent,
+  type ClientLookupResult,
+  found,
+  legacyValue,
+  type ResourceClient,
+  unavailable
+} from "./resource-client";
 import { normalizeResourceId } from "./resource-id";
 
 const MODRINTH_BASE_URL = "https://api.modrinth.com/v2";
@@ -38,6 +46,10 @@ export class ModrinthResourceClient implements ResourceClient, AuthorClient {
   ) {}
 
   async getResourceBannerData(id: string): Promise<ResourceBannerData | null> {
+    return legacyValue(await this.lookupResourceBannerData(id));
+  }
+
+  async lookupResourceBannerData(id: string): Promise<ClientLookupResult<ResourceBannerData>> {
     const resourceId = normalizeResourceId("MODRINTH", id);
     const project = await fetchJson(
       `${MODRINTH_BASE_URL}/project/${encodeURIComponent(resourceId)}`,
@@ -45,7 +57,7 @@ export class ModrinthResourceClient implements ResourceClient, AuthorClient {
       this.options,
       this.fetchFn
     );
-    if (project === null) return null;
+    if (project === null) return absent;
 
     const members = await fetchJson(
       `${MODRINTH_BASE_URL}/project/${encodeURIComponent(resourceId)}/members`,
@@ -53,16 +65,16 @@ export class ModrinthResourceClient implements ResourceClient, AuthorClient {
       this.options,
       this.fetchFn
     );
-    if (members === null || members.length === 0) return null;
+    if (members === null || members.length === 0) return unavailable;
 
     const firstMember = members[0];
-    if (firstMember === undefined) return null;
+    if (firstMember === undefined) return unavailable;
     const authorName = firstMember.user.username;
 
     const iconUrl = project.icon_url ?? null;
     const logoBase64 = iconUrl ? await fetchImageBase64(iconUrl, this.options, this.fetchFn) : null;
 
-    return {
+    return found({
       resource: {
         name: project.title,
         logoBase64: logoBase64 ?? null,
@@ -73,10 +85,14 @@ export class ModrinthResourceClient implements ResourceClient, AuthorClient {
       },
       author: { name: authorName },
       backend: "MODRINTH"
-    };
+    });
   }
 
   async getAuthorBannerData(id: string): Promise<AuthorBannerData | null> {
+    return legacyValue(await this.lookupAuthorBannerData(id));
+  }
+
+  async lookupAuthorBannerData(id: string): Promise<ClientLookupResult<AuthorBannerData>> {
     const username = normalizeResourceId("MODRINTH", id);
     const user = await fetchJson(
       `${MODRINTH_BASE_URL}/user/${encodeURIComponent(username)}`,
@@ -84,7 +100,7 @@ export class ModrinthResourceClient implements ResourceClient, AuthorClient {
       this.options,
       this.fetchFn
     );
-    if (user === null) return null;
+    if (user === null) return absent;
 
     const projects = await fetchJson(
       `${MODRINTH_BASE_URL}/user/${encodeURIComponent(username)}/projects`,
@@ -92,7 +108,7 @@ export class ModrinthResourceClient implements ResourceClient, AuthorClient {
       this.options,
       this.fetchFn
     );
-    if (projects === null) return null;
+    if (projects === null) return unavailable;
 
     const logoBase64 = user.avatar_url
       ? await fetchImageBase64(user.avatar_url, this.options, this.fetchFn)
@@ -105,7 +121,7 @@ export class ModrinthResourceClient implements ResourceClient, AuthorClient {
       { downloads: 0, followers: 0 }
     );
 
-    return {
+    return found({
       author: {
         name: user.username,
         resourceCount: projects.length,
@@ -115,6 +131,6 @@ export class ModrinthResourceClient implements ResourceClient, AuthorClient {
         reviews: null
       },
       backend: "MODRINTH"
-    };
+    });
   }
 }

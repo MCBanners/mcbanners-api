@@ -220,4 +220,17 @@ describe("HangarResourceClient", () => {
     expect(result?.author.likes).toBe(70);
     expect(result?.author.reviews).toBe(105);
   });
+
+  it("does not classify a successful empty project list as author absence", async () => {
+    const mockFetch = makeMockFetch({
+      [`${HANGAR_BASE}/users/viaversion`]: { status: 200, body: HANGAR_USER_JSON },
+      [`${HANGAR_BASE}/projects?owner=ViaVersion&limit=25&offset=0`]: {
+        status: 200,
+        body: JSON.stringify({ pagination: { count: 0, limit: 25, offset: 0 }, result: [] })
+      }
+    });
+    const client = new HangarResourceClient({}, mockFetch);
+    expect(await client.lookupAuthorBannerData("ViaVersion")).toEqual({ kind: "unavailable" });
+    expect(await client.getAuthorBannerData("ViaVersion")).toBeNull();
+  });
 });

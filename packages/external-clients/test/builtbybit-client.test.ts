@@ -201,6 +201,7 @@ describe("BuiltByBitResourceClient", () => {
     const result = await client.getResourceBannerData("12345");
 
     expect(result).toBeNull();
+    expect(await client.lookupResourceBannerData("12345")).toEqual({ kind: "unavailable" });
   });
 
   // ---- malformed JSON ----
@@ -253,6 +254,20 @@ describe("BuiltByBitResourceClient", () => {
 
     const client = new BuiltByBitResourceClient({ apiKey: "test-key" }, mockFetch);
     expect(await client.getMemberBannerData("404")).toBeNull();
+  });
+
+  it("does not classify an empty author resource list as missing author", async () => {
+    const mockFetch = makeMockFetch({
+      [`${BBB_BASE}members/99`]: { status: 200, body: NOMINAL_MEMBER_JSON },
+      [`${BBB_BASE}resources/authors/99`]: {
+        status: 200,
+        body: JSON.stringify({ data: { resources: [] } })
+      }
+    });
+
+    const client = new BuiltByBitResourceClient({ apiKey: "test-key" }, mockFetch);
+    expect(await client.lookupAuthorBannerData("99")).toEqual({ kind: "unavailable" });
+    expect(await client.getAuthorBannerData("99")).toBeNull();
   });
 
   it("keeps BuiltByBit member avatar failures non-fatal", async () => {

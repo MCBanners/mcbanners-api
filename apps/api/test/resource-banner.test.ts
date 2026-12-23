@@ -1150,14 +1150,32 @@ describe("resource data cache", () => {
 
   it("briefly caches an authoritative missing resource", async () => {
     const capturing = new CapturingResourceClient(null);
+    const classified = Object.assign(capturing, {
+      lookupResourceBannerData: async (id: string) => {
+        capturing.ids.push(id);
+        return { kind: "absent" as const };
+      }
+    });
     const dataCache = new MemoryCache({ maxEntries: 100, ttlMs: 60_000 });
-    const cachedApp = makeApp({ SPIGOT: capturing }, { resourceData: dataCache });
+    const cachedApp = makeApp({ SPIGOT: classified }, { resourceData: dataCache });
 
     await cachedApp.request("/banner/resource/spigot/missing/banner.png");
     await cachedApp.request("/banner/resource/spigot/missing/banner.png");
 
     expect(capturing.ids).toEqual(["missing"]);
     expect(dataCache.stats().sets).toBe(1);
+  });
+
+  it("does not cache an unclassified null source result", async () => {
+    const capturing = new CapturingResourceClient(null);
+    const dataCache = new MemoryCache({ maxEntries: 100, ttlMs: 60_000 });
+    const cachedApp = makeApp({ SPIGOT: capturing }, { resourceData: dataCache });
+
+    await cachedApp.request("/banner/resource/spigot/missing/banner.png");
+    await cachedApp.request("/banner/resource/spigot/missing/banner.png");
+
+    expect(capturing.ids).toEqual(["missing", "missing"]);
+    expect(dataCache.stats().sets).toBe(0);
   });
 
   it("data cache also applies to isValid endpoint", async () => {

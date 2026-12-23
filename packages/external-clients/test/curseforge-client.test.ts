@@ -106,6 +106,7 @@ describe("CurseForgeResourceClient", () => {
     const client = new CurseForgeResourceClient({}, mockFetch);
     const result = await client.getResourceBannerData("99");
     expect(result).toBeNull();
+    expect(await client.lookupResourceBannerData("99")).toEqual({ kind: "unavailable" });
   });
 
   it("returns null logoBase64 when thumbnail is empty", async () => {

@@ -225,6 +225,7 @@ describe("PolymartResourceClient", () => {
     const result = await client.getResourceBannerData("99999");
 
     expect(result).toBeNull();
+    expect(await client.lookupResourceBannerData("99999")).toEqual({ kind: "absent" });
   });
 
   it("throws for malformed resource JSON", async () => {

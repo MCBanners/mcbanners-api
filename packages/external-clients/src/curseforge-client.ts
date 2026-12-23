@@ -1,7 +1,15 @@
 import type { AuthorBannerData, ResourceBannerData } from "@mcbanners/banner-renderer";
 import { z } from "zod";
 import { type FetchFn, fetchImageBase64, fetchJson, type HttpClientOptions } from "./http-client";
-import type { AuthorClient, ResourceClient } from "./resource-client";
+import {
+  type AuthorClient,
+  absent,
+  type ClientLookupResult,
+  found,
+  legacyValue,
+  type ResourceClient,
+  unavailable
+} from "./resource-client";
 import { normalizeResourceId } from "./resource-id";
 
 const CFWIDGET_BASE_URL = "https://api.cfwidget.com/";
@@ -49,6 +57,10 @@ export class CurseForgeResourceClient implements ResourceClient, AuthorClient {
   ) {}
 
   async getResourceBannerData(id: string): Promise<ResourceBannerData | null> {
+    return legacyValue(await this.lookupResourceBannerData(id));
+  }
+
+  async lookupResourceBannerData(id: string): Promise<ClientLookupResult<ResourceBannerData>> {
     const resourceId = normalizeResourceId("CURSEFORGE", id);
     const resource = await fetchJson(
       `${CFWIDGET_BASE_URL}${encodeURIComponent(resourceId)}`,
@@ -56,11 +68,11 @@ export class CurseForgeResourceClient implements ResourceClient, AuthorClient {
       this.options,
       this.fetchFn
     );
-    if (resource === null) return null;
+    if (resource === null) return absent;
 
     // Java: members.stream().filter(m -> m.title().equalsIgnoreCase("Owner")).findFirst().orElse(null)
     const ownerMember = resource.members.find((m) => m.title.toLowerCase() === "owner");
-    if (ownerMember === undefined) return null;
+    if (ownerMember === undefined) return unavailable;
 
     const logoBase64 = resource.thumbnail
       ? await fetchImageBase64(resource.thumbnail, this.options, this.fetchFn)
@@ -70,7 +82,7 @@ export class CurseForgeResourceClient implements ResourceClient, AuthorClient {
     // Java: uploadedAt from download.uploaded_at
     const uploadedAt = resource.download.uploaded_at || null;
 
-    return {
+    return found({
       resource: {
         name: resource.title,
         logoBase64: logoBase64 ?? null,
@@ -81,10 +93,14 @@ export class CurseForgeResourceClient implements ResourceClient, AuthorClient {
       },
       author: { name: ownerMember.username },
       backend: "CURSEFORGE"
-    };
+    });
   }
 
   async getAuthorBannerData(id: string): Promise<AuthorBannerData | null> {
+    return legacyValue(await this.lookupAuthorBannerData(id));
+  }
+
+  async lookupAuthorBannerData(id: string): Promise<ClientLookupResult<AuthorBannerData>> {
     const normalizedId = normalizeResourceId("CURSEFORGE", id);
     const numericId = Number.parseInt(normalizedId, 10);
     const authorPath = Number.isInteger(numericId)
@@ -96,7 +112,7 @@ export class CurseForgeResourceClient implements ResourceClient, AuthorClient {
       this.options,
       this.fetchFn
     );
-    if (author === null) return null;
+    if (author === null) return absent;
 
     let totalDownloads = 0;
     for (
@@ -122,7 +138,7 @@ export class CurseForgeResourceClient implements ResourceClient, AuthorClient {
       }
     }
 
-    return {
+    return found({
       author: {
         name: author.username,
         resourceCount: author.projects.length,
@@ -132,6 +148,6 @@ export class CurseForgeResourceClient implements ResourceClient, AuthorClient {
         reviews: null
       },
       backend: "CURSEFORGE"
-    };
+    });
   }
 }

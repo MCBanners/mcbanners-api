@@ -16,10 +16,12 @@ import type { MemoryCache } from "@mcbanners/cache";
 import { normalizeResourceId, type ResourceClient } from "@mcbanners/external-clients";
 import { Hono } from "hono";
 import {
+  AUTHORITATIVE_SOURCE_MISSING,
   bannerImageResponse,
   bannerModelToken,
   buildBannerRenderCacheKey,
   getBannerImageRemainingTtlMs,
+  getOrCreateBannerRenderOptions,
   getOrRenderBannerImage,
   getSourceWithFreshness
 } from "./banner-image-cache";
@@ -33,15 +35,22 @@ const buildBannerCacheKey = (
   id: string,
   outputType: string,
   rawQuery: Record<string, string>,
-  model: unknown
+  model: unknown,
+  sourceToken?: symbol
 ): string => {
+  const options = getOrCreateBannerRenderOptions("resource", rawQuery, () => ({
+    settings: parseResourceBannerSettings(rawQuery),
+    style: parseBannerStyleSettings(rawQuery) ?? undefined,
+    canonicalStyle: canonicalizeBannerStyleSettings(rawQuery)
+  }));
   return buildBannerRenderCacheKey({
     family: "resource",
     entity: [platform.toLowerCase(), normalizeResourceId(platform, id)],
     format: outputType,
-    settings: parseResourceBannerSettings(rawQuery),
-    style: canonicalizeBannerStyleSettings(rawQuery),
-    model
+    settings: options.settings,
+    style: options.canonicalStyle,
+    model,
+    sourceToken
   });
 };
 
@@ -66,7 +75,14 @@ export const createResourceBannerRoute = (
     return getSourceWithFreshness(
       dataCache,
       `resource:${platform.toLowerCase()}:${normalizedId}`,
-      () => client.getResourceBannerData(normalizedId)
+      async () => {
+        if (client.lookupResourceBannerData === undefined) {
+          return client.getResourceBannerData(normalizedId);
+        }
+        const result = await client.lookupResourceBannerData(normalizedId);
+        if (result.kind === "absent") return AUTHORITATIVE_SOURCE_MISSING;
+        return result.kind === "found" ? result.data : null;
+      }
     ).then(({ value }) => value);
   };
 
@@ -131,14 +147,25 @@ export const createResourceBannerRoute = (
     const { value: data, token: sourceToken } = await getSourceWithFreshness(
       dataCache,
       sourceKey,
-      () => client.getResourceBannerData(normalizedId)
+      async () => {
+        if (client.lookupResourceBannerData === undefined) {
+          return client.getResourceBannerData(normalizedId);
+        }
+        const result = await client.lookupResourceBannerData(normalizedId);
+        if (result.kind === "absent") return AUTHORITATIVE_SOURCE_MISSING;
+        return result.kind === "found" ? result.data : null;
+      }
     );
     if (data === null) return c.body(null, 404);
 
     ensureFonts();
 
-    const style = parseBannerStyleSettings(rawQuery) ?? undefined;
-    const settings = parseResourceBannerSettings(rawQuery);
+    const options = getOrCreateBannerRenderOptions("resource", rawQuery, () => ({
+      settings: parseResourceBannerSettings(rawQuery),
+      style: parseBannerStyleSettings(rawQuery) ?? undefined,
+      canonicalStyle: canonicalizeBannerStyleSettings(rawQuery)
+    }));
+    const { settings, style } = options;
 
     const renderBanner = async (): Promise<Buffer> => {
       const nodes = buildResourceBannerNodes(data, settings, style);
@@ -149,7 +176,14 @@ export const createResourceBannerRoute = (
       return outputType === "jpg" ? encodeJpg(surface) : encodePng(surface);
     };
 
-    const imageKey = buildBannerCacheKey(platform, normalizedId, outputType, rawQuery, data);
+    const imageKey = buildBannerCacheKey(
+      platform,
+      normalizedId,
+      outputType,
+      rawQuery,
+      data,
+      sourceToken
+    );
     const imageToken = bannerModelToken(imageKey);
     const readModelFreshness = () => {
       const current = readSourceFreshness();

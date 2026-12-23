@@ -16,10 +16,12 @@ import type { MemoryCache } from "@mcbanners/cache";
 import { normalizeResourceId, type TeamClient } from "@mcbanners/external-clients";
 import { Hono } from "hono";
 import {
+  AUTHORITATIVE_SOURCE_MISSING,
   bannerImageResponse,
   bannerModelToken,
   buildBannerRenderCacheKey,
   getBannerImageRemainingTtlMs,
+  getOrCreateBannerRenderOptions,
   getOrRenderBannerImage,
   getSourceWithFreshness
 } from "./banner-image-cache";
@@ -42,15 +44,22 @@ export const buildTeamBannerCacheKey = (
   id: string,
   outputType: string,
   rawQuery: Record<string, string>,
-  model: unknown = null
+  model: unknown = null,
+  sourceToken?: symbol
 ): string => {
+  const options = getOrCreateBannerRenderOptions("team", rawQuery, () => ({
+    settings: parseTeamBannerSettings(rawQuery),
+    style: parseBannerStyleSettings(rawQuery) ?? undefined,
+    canonicalStyle: canonicalizeBannerStyleSettings(rawQuery)
+  }));
   return buildBannerRenderCacheKey({
     family: "team",
     entity: [platform.toLowerCase(), normalizeResourceId(platform, id)],
     format: outputType,
-    settings: parseTeamBannerSettings(rawQuery),
-    style: canonicalizeBannerStyleSettings(rawQuery),
-    model
+    settings: options.settings,
+    style: options.canonicalStyle,
+    model,
+    sourceToken
   });
 };
 
@@ -80,7 +89,17 @@ export const createTeamBannerRoute = (
       client === undefined
         ? Promise.resolve(null)
         : getSourceWithFreshness(teamCache, sourceKey, () =>
-            client.getTeamBannerData(normalizedId)
+            client.lookupTeamBannerData === undefined
+              ? client.getTeamBannerData(normalizedId)
+              : client
+                  .lookupTeamBannerData(normalizedId)
+                  .then((result) =>
+                    result.kind === "absent"
+                      ? AUTHORITATIVE_SOURCE_MISSING
+                      : result.kind === "found"
+                        ? result.data
+                        : null
+                  )
           ).then(({ value }) => value);
 
     if (action === "isValid") {
@@ -108,14 +127,29 @@ export const createTeamBannerRoute = (
     const { value: data, token: sourceToken } = await getSourceWithFreshness(
       teamCache,
       sourceKey,
-      () => client.getTeamBannerData(normalizedId)
+      () =>
+        client.lookupTeamBannerData === undefined
+          ? client.getTeamBannerData(normalizedId)
+          : client
+              .lookupTeamBannerData(normalizedId)
+              .then((result) =>
+                result.kind === "absent"
+                  ? AUTHORITATIVE_SOURCE_MISSING
+                  : result.kind === "found"
+                    ? result.data
+                    : null
+              )
     );
     if (data === null) return c.body(null, 404);
 
     ensureFonts();
 
-    const style = parseBannerStyleSettings(rawQuery) ?? undefined;
-    const settings = parseTeamBannerSettings(rawQuery);
+    const options = getOrCreateBannerRenderOptions("team", rawQuery, () => ({
+      settings: parseTeamBannerSettings(rawQuery),
+      style: parseBannerStyleSettings(rawQuery) ?? undefined,
+      canonicalStyle: canonicalizeBannerStyleSettings(rawQuery)
+    }));
+    const { settings, style } = options;
 
     const renderBanner = async (): Promise<Buffer> => {
       const nodes = buildTeamBannerNodes(data, settings, style);
@@ -124,7 +158,14 @@ export const createTeamBannerRoute = (
       return outputType === "jpg" ? encodeJpg(surface) : encodePng(surface);
     };
 
-    const imageKey = buildTeamBannerCacheKey(platform, normalizedId, outputType, rawQuery, data);
+    const imageKey = buildTeamBannerCacheKey(
+      platform,
+      normalizedId,
+      outputType,
+      rawQuery,
+      data,
+      sourceToken
+    );
     const imageToken = bannerModelToken(imageKey);
     const readModelFreshness = () => {
       const current = readSourceFreshness();
