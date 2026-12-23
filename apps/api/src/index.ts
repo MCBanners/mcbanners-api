@@ -41,50 +41,7 @@ const minecraftAdapter = isDev
 
 const { cacheTtl } = runtimeConfig;
 const mcStatusCache = new MemoryCache({ ttlMs: cacheTtl.minecraftStatusMs, maxEntries: 500 });
-const bannerImageCache = new MemoryCache({
-  ttlMs: cacheTtl.serverBannerImageMs,
-  maxEntries: 200,
-  maxBytes: 50_000_000
-});
-const resourceDataCache = new MemoryCache({
-  ttlMs: cacheTtl.marketplaceResourceMs,
-  maxEntries: 500
-});
-const resourceBannerImageCache = new MemoryCache({
-  ttlMs: cacheTtl.resourceBannerImageMs,
-  maxEntries: 200,
-  maxBytes: 50_000_000
-});
-const authorDataCache = new MemoryCache({ ttlMs: cacheTtl.marketplaceAuthorMs, maxEntries: 500 });
-const authorBannerImageCache = new MemoryCache({
-  ttlMs: cacheTtl.authorBannerImageMs,
-  maxEntries: 200,
-  maxBytes: 50_000_000
-});
-const memberDataCache = new MemoryCache({ ttlMs: cacheTtl.marketplaceMemberMs, maxEntries: 500 });
-const memberBannerImageCache = new MemoryCache({
-  ttlMs: cacheTtl.memberBannerImageMs,
-  maxEntries: 200,
-  maxBytes: 50_000_000
-});
-const teamDataCache = new MemoryCache({ ttlMs: cacheTtl.marketplaceTeamMs, maxEntries: 500 });
-const teamBannerImageCache = new MemoryCache({
-  ttlMs: cacheTtl.teamBannerImageMs,
-  maxEntries: 200,
-  maxBytes: 50_000_000
-});
-const savedBannerDataCache = new MemoryCache({
-  ttlMs: Math.max(
-    cacheTtl.marketplaceResourceMs,
-    cacheTtl.marketplaceAuthorMs,
-    cacheTtl.marketplaceMemberMs,
-    cacheTtl.marketplaceTeamMs
-  ),
-  maxEntries: 500,
-  maxBytes: 5_000_000
-});
-const savedBannerImageCache = new MemoryCache({
-  // Per-image TTLs are set from the matching source/render freshness limits.
+const bannerRenderImageCache = new MemoryCache({
   ttlMs: Math.max(
     cacheTtl.serverBannerImageMs,
     cacheTtl.resourceBannerImageMs,
@@ -94,6 +51,23 @@ const savedBannerImageCache = new MemoryCache({
   ),
   maxEntries: 200,
   maxBytes: 50_000_000
+});
+const resourceDataCache = new MemoryCache({
+  ttlMs: cacheTtl.marketplaceResourceMs,
+  maxEntries: 500
+});
+const authorDataCache = new MemoryCache({ ttlMs: cacheTtl.marketplaceAuthorMs, maxEntries: 500 });
+const memberDataCache = new MemoryCache({ ttlMs: cacheTtl.marketplaceMemberMs, maxEntries: 500 });
+const teamDataCache = new MemoryCache({ ttlMs: cacheTtl.marketplaceTeamMs, maxEntries: 500 });
+const savedBannerDataCache = new MemoryCache({
+  ttlMs: Math.max(
+    cacheTtl.marketplaceResourceMs,
+    cacheTtl.marketplaceAuthorMs,
+    cacheTtl.marketplaceMemberMs,
+    cacheTtl.marketplaceTeamMs
+  ),
+  maxEntries: 500,
+  maxBytes: 5_000_000
 });
 
 const resourceClients = {
@@ -122,17 +96,12 @@ const appMetrics: AppMetrics | undefined = runtimeConfig.metricsEnabled
         uptimeSeconds: Math.floor((Date.now() - startTime) / 1000),
         caches: {
           mcStatus: mcStatusCache.stats(),
-          bannerImage: bannerImageCache.stats(),
+          bannerRenderImage: bannerRenderImageCache.stats(),
           resourceData: resourceDataCache.stats(),
-          resourceBannerImage: resourceBannerImageCache.stats(),
           authorData: authorDataCache.stats(),
-          authorBannerImage: authorBannerImageCache.stats(),
           memberData: memberDataCache.stats(),
-          memberBannerImage: memberBannerImageCache.stats(),
           teamData: teamDataCache.stats(),
-          teamBannerImage: teamBannerImageCache.stats(),
-          savedBannerData: savedBannerDataCache.stats(),
-          savedBannerImage: savedBannerImageCache.stats()
+          savedBannerData: savedBannerDataCache.stats()
         }
       })
     }
@@ -152,17 +121,12 @@ const app = createApp(
   resourceClients,
   {
     mcStatus: mcStatusCache,
-    bannerImage: bannerImageCache,
+    bannerRenderImage: bannerRenderImageCache,
     resourceData: resourceDataCache,
-    resourceBannerImage: resourceBannerImageCache,
     authorData: authorDataCache,
-    authorBannerImage: authorBannerImageCache,
     memberData: memberDataCache,
-    memberBannerImage: memberBannerImageCache,
     teamData: teamDataCache,
-    teamBannerImage: teamBannerImageCache,
     savedBannerData: savedBannerDataCache,
-    savedBannerImage: savedBannerImageCache,
     savedBannerImageTtl: {
       server: cacheTtl.serverBannerImageMs,
       resource: cacheTtl.resourceBannerImageMs,

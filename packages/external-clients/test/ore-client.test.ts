@@ -102,22 +102,24 @@ describe("OreResourceClient", () => {
     expect(authCallCount).toBe(1);
   });
 
-  it("returns null when authentication fails", async () => {
+  it("throws when authentication fails so a transient auth error is not cached as missing", async () => {
     const mockFetch = makeMockFetch({
       [`${ORE_BASE}/authenticate`]: { status: 401, body: "" }
     });
 
     const client = new OreResourceClient({}, mockFetch);
-    expect(await client.getResourceBannerData("myplugin")).toBeNull();
+    await expect(client.getResourceBannerData("myplugin")).rejects.toThrow(
+      "ORE authentication failed"
+    );
   });
 
-  it("returns null on auth endpoint malformed JSON", async () => {
+  it("throws on malformed authentication JSON", async () => {
     const mockFetch = makeMockFetch({
       [`${ORE_BASE}/authenticate`]: { status: 200, body: "{{bad" }
     });
 
     const client = new OreResourceClient({}, mockFetch);
-    expect(await client.getResourceBannerData("myplugin")).toBeNull();
+    await expect(client.getResourceBannerData("myplugin")).rejects.toThrow();
   });
 
   it("returns null when project is not found (404)", async () => {
@@ -130,14 +132,14 @@ describe("OreResourceClient", () => {
     expect(await client.getResourceBannerData("missing")).toBeNull();
   });
 
-  it("returns null when project JSON is malformed", async () => {
+  it("throws when project JSON is malformed", async () => {
     const mockFetch = makeMockFetch({
       [`${ORE_BASE}/authenticate`]: { status: 200, body: AUTH_JSON },
       [`${ORE_BASE}/projects/myplugin`]: { status: 200, body: "not-json" }
     });
 
     const client = new OreResourceClient({}, mockFetch);
-    expect(await client.getResourceBannerData("myplugin")).toBeNull();
+    await expect(client.getResourceBannerData("myplugin")).rejects.toThrow();
   });
 
   it("handles icon fetch failure gracefully (returns data with null logo)", async () => {

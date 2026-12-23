@@ -119,13 +119,14 @@ export async function fetchJson<T>(
     });
 
     if (response.status === 404) return null;
-    if (!response.ok) return null;
+    // Only a definitive 404 means the entity is absent. Other HTTP statuses,
+    // transport errors, and invalid payloads must remain retryable failures.
+    if (!response.ok) throw new Error(`HTTP request failed with status ${response.status}`);
 
     const json: unknown = await response.json();
     const result = schema.safeParse(json);
-    return result.success ? result.data : null;
-  } catch {
-    return null;
+    if (!result.success) throw new Error("HTTP response did not match the expected schema");
+    return result.data;
   } finally {
     clearTimeout(timer);
   }

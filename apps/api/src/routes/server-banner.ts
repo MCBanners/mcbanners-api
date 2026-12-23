@@ -1,5 +1,6 @@
 import {
   buildServerBannerNodes,
+  canonicalizeBannerStyleSettings,
   createCanvasSurface,
   encodeJpg,
   encodePng,
@@ -17,9 +18,10 @@ import type { MinecraftStatusAdapter } from "@mcbanners/minecraft-status";
 import { Hono } from "hono";
 import {
   bannerImageResponse,
+  bannerModelToken,
+  buildBannerRenderCacheKey,
   getBannerImageRemainingTtlMs,
-  getOrRenderBannerImage,
-  readWarmBannerImage
+  getOrRenderBannerImage
 } from "./banner-image-cache";
 
 /** Matches `banner.png` or `banner.jpg` (case-insensitive). */
@@ -34,24 +36,23 @@ const ensureFonts = (): void => {
 };
 
 /**
- * Builds a deterministic cache key for a rendered banner.
- *
- * Normalization rules (to prevent duplicate entries from trivially different inputs):
- * - `host` is lowercased (DNS hostnames are case-insensitive)
- * - `outputType` is lowercased (already enforced at parse time, but kept here for safety)
- * - Query params are sorted alphabetically (key stability regardless of param order)
+ * Builds a structured key from normalized identity and fully parsed renderer inputs.
  */
 const buildBannerCacheKey = (
   host: string,
   port: number,
   outputType: string,
-  rawQuery: Record<string, string>
+  rawQuery: Record<string, string>,
+  model: unknown
 ): string => {
-  const queryKey = Object.entries(rawQuery)
-    .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([k, v]) => `${k}=${v}`)
-    .join("&");
-  return `banner:server:${host.toLowerCase()}:${String(port)}:${outputType.toLowerCase()}:${queryKey}`;
+  return buildBannerRenderCacheKey({
+    family: "server",
+    entity: [host.toLowerCase(), port],
+    format: outputType,
+    settings: parseServerBannerSettings(rawQuery),
+    style: canonicalizeBannerStyleSettings(rawQuery),
+    model
+  });
 };
 
 /**
@@ -105,27 +106,12 @@ export const createServerBannerRoute = (
     }
 
     const rawQuery = Object.fromEntries(new URL(c.req.url).searchParams.entries());
-    const imageKey = buildBannerCacheKey(host, port, outputType, rawQuery);
+    const styleErrors = validateBannerStyleSettings(rawQuery);
+    if (styleErrors.length > 0) return c.json({ errors: styleErrors }, 400);
     const readSourceFreshness =
       adapter.getStatusCacheFreshness === undefined
         ? undefined
         : () => adapter.getStatusCacheFreshness?.(host, port);
-    const sourceFreshness = readSourceFreshness?.();
-    let style: ReturnType<typeof parseBannerStyleSettings> | undefined;
-    let styleValidated = false;
-
-    if (sourceFreshness !== undefined) {
-      ensureFonts();
-      const styleErrors = validateBannerStyleSettings(rawQuery);
-      if (styleErrors.length > 0) return c.json({ errors: styleErrors }, 400);
-      style = parseBannerStyleSettings(rawQuery) ?? undefined;
-      styleValidated = true;
-
-      const warm = readWarmBannerImage(bannerCache, imageKey, sourceFreshness);
-      if (warm !== undefined) {
-        return bannerImageResponse(warm.image, outputType, warm.remainingTtlMs);
-      }
-    }
 
     const statusResult = adapter.getStatusWithFreshness
       ? await adapter.getStatusWithFreshness(host, port)
@@ -134,15 +120,13 @@ export const createServerBannerRoute = (
     if (status === null) return c.body(null, 404);
 
     ensureFonts();
-    if (!styleValidated) {
-      const styleErrors = validateBannerStyleSettings(rawQuery);
-      if (styleErrors.length > 0) return c.json({ errors: styleErrors }, 400);
-      style = parseBannerStyleSettings(rawQuery) ?? undefined;
-    }
+    const style = parseBannerStyleSettings(rawQuery) ?? undefined;
+    const settings = parseServerBannerSettings(rawQuery);
+    const data = mapStatusToServerBannerData(status);
+    const imageKey = buildBannerCacheKey(host, port, outputType, rawQuery, data);
+    const imageToken = bannerModelToken(imageKey);
 
     const renderBanner = async (): Promise<Buffer> => {
-      const data = mapStatusToServerBannerData(status);
-      const settings = parseServerBannerSettings(rawQuery);
       const nodes = buildServerBannerNodes(data, settings, style);
 
       const surface = createCanvasSurface(SERVER_BANNER_WIDTH, SERVER_BANNER_HEIGHT);
@@ -156,12 +140,21 @@ export const createServerBannerRoute = (
       return encodePng(surface);
     };
 
+    const sourceStillCurrentNow = (): boolean =>
+      readSourceFreshness === undefined ||
+      (statusResult.token !== undefined && readSourceFreshness()?.token === statusResult.token);
+    const readModelFreshness = () => {
+      const current = readSourceFreshness?.();
+      return current !== undefined && sourceStillCurrentNow()
+        ? { token: imageToken, remainingTtlMs: current.remainingTtlMs }
+        : undefined;
+    };
     const buf = await getOrRenderBannerImage(
       bannerCache,
       imageKey,
       renderBanner,
-      statusResult.token,
-      readSourceFreshness
+      imageToken,
+      readSourceFreshness === undefined ? undefined : readModelFreshness
     );
     const currentSource = readSourceFreshness?.();
     const sourceStillCurrent =

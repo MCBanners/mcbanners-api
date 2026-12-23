@@ -1,5 +1,6 @@
 import {
   buildResourceBannerNodes,
+  canonicalizeBannerStyleSettings,
   createCanvasSurface,
   encodeJpg,
   encodePng,
@@ -16,10 +17,11 @@ import { normalizeResourceId, type ResourceClient } from "@mcbanners/external-cl
 import { Hono } from "hono";
 import {
   bannerImageResponse,
+  bannerModelToken,
+  buildBannerRenderCacheKey,
   getBannerImageRemainingTtlMs,
   getOrRenderBannerImage,
-  getSourceWithFreshness,
-  readWarmBannerImage
+  getSourceWithFreshness
 } from "./banner-image-cache";
 import { extractRouteRemainder, parseResourceRoutePath } from "./resource-route-parser";
 
@@ -30,13 +32,17 @@ const buildBannerCacheKey = (
   platform: string,
   id: string,
   outputType: string,
-  rawQuery: Record<string, string>
+  rawQuery: Record<string, string>,
+  model: unknown
 ): string => {
-  const queryKey = Object.entries(rawQuery)
-    .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([k, v]) => `${k}=${v}`)
-    .join("&");
-  return `banner:resource:${platform.toLowerCase()}:${normalizeResourceId(platform, id)}:${outputType.toLowerCase()}:${queryKey}`;
+  return buildBannerRenderCacheKey({
+    family: "resource",
+    entity: [platform.toLowerCase(), normalizeResourceId(platform, id)],
+    format: outputType,
+    settings: parseResourceBannerSettings(rawQuery),
+    style: canonicalizeBannerStyleSettings(rawQuery),
+    model
+  });
 };
 
 export type ResourceClients = Record<string, ResourceClient>;
@@ -119,22 +125,8 @@ export const createResourceBannerRoute = (
     const rawQuery = Object.fromEntries(new URL(c.req.url).searchParams.entries());
     const sourceKey = `resource:${platform.toLowerCase()}:${normalizedId}`;
     const readSourceFreshness = () => dataCache?.getEntryFreshness(sourceKey);
-    const sourceFreshness = readSourceFreshness();
-
-    if (sourceFreshness !== undefined) {
-      ensureFonts();
-      const styleErrors = validateBannerStyleSettings(rawQuery);
-      if (styleErrors.length > 0) return c.json({ errors: styleErrors }, 400);
-
-      const warm = readWarmBannerImage(
-        bannerCache,
-        buildBannerCacheKey(platform, normalizedId, outputType, rawQuery),
-        sourceFreshness
-      );
-      if (warm !== undefined) {
-        return bannerImageResponse(warm.image, outputType, warm.remainingTtlMs);
-      }
-    }
+    const styleErrors = validateBannerStyleSettings(rawQuery);
+    if (styleErrors.length > 0) return c.json({ errors: styleErrors }, 400);
 
     const { value: data, token: sourceToken } = await getSourceWithFreshness(
       dataCache,
@@ -145,14 +137,10 @@ export const createResourceBannerRoute = (
 
     ensureFonts();
 
-    const styleErrors = validateBannerStyleSettings(rawQuery);
-    if (styleErrors.length > 0) {
-      return c.json({ errors: styleErrors }, 400);
-    }
     const style = parseBannerStyleSettings(rawQuery) ?? undefined;
+    const settings = parseResourceBannerSettings(rawQuery);
 
     const renderBanner = async (): Promise<Buffer> => {
-      const settings = parseResourceBannerSettings(rawQuery);
       const nodes = buildResourceBannerNodes(data, settings, style);
       const surface = createCanvasSurface(RESOURCE_BANNER_WIDTH, RESOURCE_BANNER_HEIGHT);
       for (const node of nodes) {
@@ -161,13 +149,20 @@ export const createResourceBannerRoute = (
       return outputType === "jpg" ? encodeJpg(surface) : encodePng(surface);
     };
 
-    const imageKey = buildBannerCacheKey(platform, normalizedId, outputType, rawQuery);
+    const imageKey = buildBannerCacheKey(platform, normalizedId, outputType, rawQuery, data);
+    const imageToken = bannerModelToken(imageKey);
+    const readModelFreshness = () => {
+      const current = readSourceFreshness();
+      return sourceToken !== undefined && current?.token === sourceToken
+        ? { token: imageToken, remainingTtlMs: current.remainingTtlMs }
+        : undefined;
+    };
     const buf = await getOrRenderBannerImage(
       bannerCache,
       imageKey,
       renderBanner,
-      sourceToken,
-      dataCache === undefined ? undefined : readSourceFreshness
+      imageToken,
+      dataCache === undefined ? undefined : readModelFreshness
     );
     const currentSource = readSourceFreshness();
     const sourceStillCurrent =

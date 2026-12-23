@@ -140,7 +140,7 @@ describe("GET /banner/server/:host/:port/isValid", () => {
 // ---------------------------------------------------------------------------
 
 describe("GET /banner/server/:host/:port/banner.png", () => {
-  it("serves a warm image before calling the cached Minecraft adapter", async () => {
+  it("reuses a content-addressed image with unchanged cached server data", async () => {
     let calls = 0;
     const countingAdapter = {
       getStatus: async (host: string, port: number) => {
@@ -161,7 +161,7 @@ describe("GET /banner/server/:host/:port/banner.png", () => {
     expect(first.status).toBe(200);
     expect(secondImage.equals(firstImage)).toBe(true);
     expect(calls).toBe(1);
-    expect(mcStatus.stats().hits).toBe(0);
+    expect(mcStatus.stats().hits).toBe(1);
     expect(bannerImage.stats().hits).toBe(1);
   });
 

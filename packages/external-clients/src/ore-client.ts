@@ -145,17 +145,18 @@ export class OreResourceClient implements ResourceClient, AuthorClient {
         headers: { "User-Agent": "MCBanners" }
       });
 
-      if (!resp.ok) return null;
+      if (!resp.ok) {
+        throw new Error(`ORE authentication failed with status ${resp.status}`);
+      }
 
       const json: unknown = await resp.json();
       const parsed = OreAuthSchema.safeParse(json);
-      if (!parsed.success) return null;
+      if (!parsed.success) throw new Error("ORE authentication response was malformed");
 
       const expiresAt = Date.parse(parsed.data.expires);
+      if (!Number.isFinite(expiresAt)) throw new Error("ORE authentication expiry was invalid");
       this.session = { token: parsed.data.session, expiresAt };
       return this.session.token;
-    } catch {
-      return null;
     } finally {
       clearTimeout(timer);
     }

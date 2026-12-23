@@ -1,5 +1,6 @@
 import {
   buildTeamBannerNodes,
+  canonicalizeBannerStyleSettings,
   createCanvasSurface,
   encodeJpg,
   encodePng,
@@ -16,10 +17,11 @@ import { normalizeResourceId, type TeamClient } from "@mcbanners/external-client
 import { Hono } from "hono";
 import {
   bannerImageResponse,
+  bannerModelToken,
+  buildBannerRenderCacheKey,
   getBannerImageRemainingTtlMs,
   getOrRenderBannerImage,
-  getSourceWithFreshness,
-  readWarmBannerImage
+  getSourceWithFreshness
 } from "./banner-image-cache";
 import { extractRouteRemainder, parseResourceRoutePath } from "./resource-route-parser";
 
@@ -39,14 +41,17 @@ export const buildTeamBannerCacheKey = (
   platform: string,
   id: string,
   outputType: string,
-  rawQuery: Record<string, string>
+  rawQuery: Record<string, string>,
+  model: unknown = null
 ): string => {
-  const queryKey = Object.entries(rawQuery)
-    .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([k, v]) => `${k}=${v}`)
-    .join("&");
-
-  return `banner:team:${platform.toLowerCase()}:${normalizeResourceId(platform, id)}:${outputType.toLowerCase()}:${queryKey}`;
+  return buildBannerRenderCacheKey({
+    family: "team",
+    entity: [platform.toLowerCase(), normalizeResourceId(platform, id)],
+    format: outputType,
+    settings: parseTeamBannerSettings(rawQuery),
+    style: canonicalizeBannerStyleSettings(rawQuery),
+    model
+  });
 };
 
 export const createTeamBannerRoute = (
@@ -97,22 +102,8 @@ export const createTeamBannerRoute = (
 
     const outputType = match[1].toLowerCase();
     const rawQuery = Object.fromEntries(new URL(c.req.url).searchParams.entries());
-    const sourceFreshness = readSourceFreshness();
-
-    if (sourceFreshness !== undefined) {
-      ensureFonts();
-      const styleErrors = validateBannerStyleSettings(rawQuery);
-      if (styleErrors.length > 0) return c.json({ errors: styleErrors }, 400);
-
-      const warm = readWarmBannerImage(
-        bannerCache,
-        buildTeamBannerCacheKey(platform, normalizedId, outputType, rawQuery),
-        sourceFreshness
-      );
-      if (warm !== undefined) {
-        return bannerImageResponse(warm.image, outputType, warm.remainingTtlMs);
-      }
-    }
+    const styleErrors = validateBannerStyleSettings(rawQuery);
+    if (styleErrors.length > 0) return c.json({ errors: styleErrors }, 400);
 
     const { value: data, token: sourceToken } = await getSourceWithFreshness(
       teamCache,
@@ -123,26 +114,30 @@ export const createTeamBannerRoute = (
 
     ensureFonts();
 
-    const styleErrors = validateBannerStyleSettings(rawQuery);
-    if (styleErrors.length > 0) {
-      return c.json({ errors: styleErrors }, 400);
-    }
     const style = parseBannerStyleSettings(rawQuery) ?? undefined;
+    const settings = parseTeamBannerSettings(rawQuery);
 
     const renderBanner = async (): Promise<Buffer> => {
-      const nodes = buildTeamBannerNodes(data, parseTeamBannerSettings(rawQuery), style);
+      const nodes = buildTeamBannerNodes(data, settings, style);
       const surface = createCanvasSurface(TEAM_BANNER_WIDTH, TEAM_BANNER_HEIGHT);
       for (const node of nodes) await renderNode(surface, node);
       return outputType === "jpg" ? encodeJpg(surface) : encodePng(surface);
     };
 
-    const imageKey = buildTeamBannerCacheKey(platform, normalizedId, outputType, rawQuery);
+    const imageKey = buildTeamBannerCacheKey(platform, normalizedId, outputType, rawQuery, data);
+    const imageToken = bannerModelToken(imageKey);
+    const readModelFreshness = () => {
+      const current = readSourceFreshness();
+      return sourceToken !== undefined && current?.token === sourceToken
+        ? { token: imageToken, remainingTtlMs: current.remainingTtlMs }
+        : undefined;
+    };
     const buf = await getOrRenderBannerImage(
       bannerCache,
       imageKey,
       renderBanner,
-      sourceToken,
-      teamCache === undefined ? undefined : readSourceFreshness
+      imageToken,
+      teamCache === undefined ? undefined : readModelFreshness
     );
     const currentSource = readSourceFreshness();
     const sourceStillCurrent =

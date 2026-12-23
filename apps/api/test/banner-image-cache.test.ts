@@ -1,8 +1,89 @@
 import { describe, expect, it } from "bun:test";
 import { MemoryCache } from "@mcbanners/cache";
-import { getOrRenderBannerImage, readWarmBannerImage } from "../src/routes/banner-image-cache";
+import {
+  bannerModelDigest,
+  bannerModelToken,
+  getOrRenderBannerImage,
+  getSourceWithFreshness,
+  readWarmBannerImage
+} from "../src/routes/banner-image-cache";
 
 describe("banner image freshness", () => {
+  it("addresses rendered output by model content, including changed logo bytes", () => {
+    expect(bannerModelDigest({ title: "same", logo: "YWJj" })).toBe(
+      bannerModelDigest({ title: "same", logo: "YWJj" })
+    );
+    expect(bannerModelDigest({ title: "same", logo: "YWJj" })).not.toBe(
+      bannerModelDigest({ title: "same", logo: "ZGVm" })
+    );
+    expect(bannerModelDigest({ title: "changed", logo: "YWJj" })).not.toBe(
+      bannerModelDigest({ title: "same", logo: "YWJj" })
+    );
+  });
+
+  it("reuses encoded bytes for unchanged model content after a source refresh", async () => {
+    const imageCache = new MemoryCache({ ttlMs: 60_000, maxEntries: 4, maxBytes: 1024 });
+    const digest = bannerModelDigest({ title: "same", logo: "YWJj" });
+    const token = bannerModelToken(digest);
+    const image = Buffer.from("encoded png bytes");
+    let renders = 0;
+    const render = async () => {
+      renders += 1;
+      return image;
+    };
+    await getOrRenderBannerImage(imageCache, `banner:${digest}`, render, token);
+    await getOrRenderBannerImage(imageCache, `banner:${digest}`, render, bannerModelToken(digest));
+    expect(renders).toBe(1);
+  });
+
+  it("short-caches authoritative absence and retries after its TTL", async () => {
+    const cache = new MemoryCache({ ttlMs: 60_000 });
+    let now = 10_000;
+    const realNow = Date.now;
+    Date.now = () => now;
+    let requests = 0;
+    try {
+      const absent = async () => {
+        requests += 1;
+        return null;
+      };
+      expect((await getSourceWithFreshness(cache, "source", absent)).value).toBeNull();
+      expect((await getSourceWithFreshness(cache, "source", absent)).value).toBeNull();
+      expect(requests).toBe(1);
+      now += 15_001;
+      expect(
+        (
+          await getSourceWithFreshness(cache, "source", async () => {
+            requests += 1;
+            return { recovered: true };
+          })
+        ).value
+      ).toEqual({ recovered: true });
+      expect(requests).toBe(2);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  it("does not negative-cache transient source failures and recovers on retry", async () => {
+    const cache = new MemoryCache({ ttlMs: 60_000, maxEntries: 4 });
+    let requests = 0;
+    await expect(
+      getSourceWithFreshness(cache, "source", async () => {
+        requests += 1;
+        throw new Error("upstream timeout");
+      })
+    ).rejects.toThrow("upstream timeout");
+    const recovered = await getSourceWithFreshness(cache, "source", async () => {
+      requests += 1;
+      return { recovered: true };
+    });
+
+    expect(recovered.value).toEqual({ recovered: true });
+    expect(requests).toBe(2);
+    expect(cache.stats().sets).toBe(1);
+  });
+
   it("returns warm images only while their source token is current", async () => {
     const sourceCache = new MemoryCache({ ttlMs: 60_000 });
     const imageCache = new MemoryCache({ ttlMs: 60_000 });

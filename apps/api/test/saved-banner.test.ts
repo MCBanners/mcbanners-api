@@ -543,6 +543,38 @@ describe("GET /banner/saved/:mnemonic.:outputType", () => {
     expect(resourceData.stats().hits).toBe(2);
   });
 
+  it("reuses a direct render for a saved legacy-ordinal banner with matching metadata", async () => {
+    const client = new FixtureResourceClient(FIXTURE_SPIGOT_RESOURCE);
+    const resourceData = new MemoryCache({ ttlMs: 60_000, maxEntries: 100 });
+    const bannerRenderImage = new MemoryCache({ ttlMs: 60_000, maxEntries: 100 });
+    const repository = new InMemorySavedBannerRepository([
+      savedRow({
+        mnemonic: "abcdefghijklmn",
+        type: 3,
+        metadata: '{"resource_id":"12345"}',
+        settings: "{}"
+      })
+    ]);
+    const app = createApp(
+      createFixtureAdapter(MC_STATUS_FIXTURES),
+      { SPIGOT: client },
+      { resourceData, bannerRenderImage },
+      { savedBanners: repository }
+    );
+
+    const direct = await app.request("/banner/resource/spigot/12345/banner.png");
+    const directBytes = Buffer.from(await direct.arrayBuffer());
+    const saved = await app.request("/banner/saved/abcdefghijklmn.png");
+    const savedBytes = Buffer.from(await saved.arrayBuffer());
+
+    expect(direct.status).toBe(200);
+    expect(saved.status).toBe(200);
+    expect(savedBytes.equals(directBytes)).toBe(true);
+    expect(client.calls).toBe(1);
+    expect(bannerRenderImage.stats().sets).toBe(1);
+    expect(bannerRenderImage.stats().hits).toBe(1);
+  });
+
   it("coalesces a marketplace lookup shared by different saved banners", async () => {
     const client = new FixtureResourceClient(FIXTURE_SPIGOT_RESOURCE);
     const resourceData = new MemoryCache({ ttlMs: 60_000, maxEntries: 100 });

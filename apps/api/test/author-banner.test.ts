@@ -112,7 +112,7 @@ describe("GET /banner/author/:platform/:id/banner", () => {
     expect(cache.stats().hits).toBeGreaterThan(0);
   });
 
-  it("serves a warm image before looking up cached author data", async () => {
+  it("reuses a content-addressed image after reading cached author data", async () => {
     const client = new FixtureAuthorClient();
     const authorData = new MemoryCache({ ttlMs: 60_000, maxEntries: 50 });
     const authorImage = new MemoryCache({ ttlMs: 60_000, maxEntries: 50 });
@@ -132,7 +132,7 @@ describe("GET /banner/author/:platform/:id/banner", () => {
     expect(first.status).toBe(200);
     expect(secondImage.equals(firstImage)).toBe(true);
     expect(client.calls).toEqual(["123"]);
-    expect(authorData.stats().hits).toBe(0);
+    expect(authorData.stats().hits).toBe(1);
     expect(authorImage.stats().hits).toBe(1);
   });
 
@@ -148,12 +148,25 @@ describe("GET /banner/author/:platform/:id/banner", () => {
     ).toBe(false);
   });
 
-  it("exposes stable cache key helper", () => {
+  it("canonicalizes effective settings and ignores unsupported query keys", () => {
+    expect(buildAuthorBannerCacheKey("SPIGOT", "123", "PNG", { ignored: "value" })).toBe(
+      buildAuthorBannerCacheKey("spigot", "123", "png", {})
+    );
+    expect(buildAuthorBannerCacheKey("SPIGOT", "123", "PNG", { author_name__x: "104" })).toBe(
+      buildAuthorBannerCacheKey("SPIGOT", "123", "PNG", {})
+    );
+  });
+
+  it("serializes rendered query values without delimiter collisions", () => {
     expect(
       buildAuthorBannerCacheKey("SPIGOT", "123", "PNG", {
-        b: "2",
-        a: "1"
+        author_name__display: "A&downloads__display=B"
       })
-    ).toBe("banner:author:spigot:123:png:a=1&b=2");
+    ).not.toBe(
+      buildAuthorBannerCacheKey("SPIGOT", "123", "PNG", {
+        author_name__display: "A",
+        downloads__display: "B"
+      })
+    );
   });
 });

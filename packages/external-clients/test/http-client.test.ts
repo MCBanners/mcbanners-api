@@ -23,18 +23,28 @@ describe("fetchJson", () => {
     expect(result).toEqual({ ok: true });
   });
 
-  it.each([202, 401, 429, 500])("maps HTTP %p to null", async (status) => {
+  it("maps an authoritative 404 to null", async () => {
     const result = await fetchJson(
       "https://example.test/data",
       JsonSchema,
       {},
-      responseFetch(new Response("{}", { status }))
+      responseFetch(new Response("{}", { status: 404 }))
     );
-
     expect(result).toBeNull();
   });
 
-  it("maps timeout aborts to null", async () => {
+  it.each([202, 401, 429, 500])("throws for retryable or unexpected HTTP %p", async (status) => {
+    await expect(
+      fetchJson(
+        "https://example.test/data",
+        JsonSchema,
+        {},
+        responseFetch(new Response("{}", { status }))
+      )
+    ).rejects.toThrow();
+  });
+
+  it("throws on timeout aborts so they can be retried", async () => {
     const abortingFetch: FetchFn = (_input, init) =>
       new Promise((_resolve, reject) => {
         init?.signal?.addEventListener("abort", () => {
@@ -42,25 +52,20 @@ describe("fetchJson", () => {
         });
       });
 
-    const result = await fetchJson(
-      "https://example.test/slow",
-      JsonSchema,
-      { timeoutMs: 1 },
-      abortingFetch
-    );
-
-    expect(result).toBeNull();
+    await expect(
+      fetchJson("https://example.test/slow", JsonSchema, { timeoutMs: 1 }, abortingFetch)
+    ).rejects.toThrow();
   });
 
-  it("maps malformed JSON to null", async () => {
-    const result = await fetchJson(
-      "https://example.test/data",
-      JsonSchema,
-      {},
-      responseFetch(new Response("not json", { status: 200 }))
-    );
-
-    expect(result).toBeNull();
+  it("throws on malformed JSON so it is not treated as an authoritative miss", async () => {
+    await expect(
+      fetchJson(
+        "https://example.test/data",
+        JsonSchema,
+        {},
+        responseFetch(new Response("not json", { status: 200 }))
+      )
+    ).rejects.toThrow();
   });
 });
 

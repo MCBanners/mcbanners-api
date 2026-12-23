@@ -107,13 +107,13 @@ describe("HangarResourceClient", () => {
     expect(await client.getResourceBannerData("unknown/plugin")).toBeNull();
   });
 
-  it("returns null on malformed JSON", async () => {
+  it("throws on malformed JSON", async () => {
     const mockFetch = makeMockFetch({
       [`${HANGAR_BASE}/projects/bad/data`]: { status: 200, body: "!!notjson" }
     });
 
     const client = new HangarResourceClient({}, mockFetch);
-    expect(await client.getResourceBannerData("bad/data")).toBeNull();
+    await expect(client.getResourceBannerData("bad/data")).rejects.toThrow();
   });
 
   it("handles icon fetch failure gracefully (returns data with null logo)", async () => {

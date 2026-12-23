@@ -179,7 +179,7 @@ describe("BuiltByBitResourceClient", () => {
     expect(result).toBeNull();
   });
 
-  it("returns null when resource returns 401 (bad/missing key)", async () => {
+  it("throws when resource returns 401 (bad/missing key)", async () => {
     const mockFetch = makeMockFetch({
       [`${BBB_BASE}resources/12345`]: {
         status: 401,
@@ -188,9 +188,7 @@ describe("BuiltByBitResourceClient", () => {
     });
 
     const client = new BuiltByBitResourceClient({}, mockFetch);
-    const result = await client.getResourceBannerData("12345");
-
-    expect(result).toBeNull();
+    await expect(client.getResourceBannerData("12345")).rejects.toThrow();
   });
 
   it("returns null when member (author) returns 404", async () => {
@@ -207,27 +205,23 @@ describe("BuiltByBitResourceClient", () => {
 
   // ---- malformed JSON ----
 
-  it("returns null for malformed resource JSON", async () => {
+  it("throws for malformed resource JSON", async () => {
     const mockFetch = makeMockFetch({
       [`${BBB_BASE}resources/12345`]: { status: 200, body: "not json" }
     });
 
     const client = new BuiltByBitResourceClient({ apiKey: "test-key" }, mockFetch);
-    const result = await client.getResourceBannerData("12345");
-
-    expect(result).toBeNull();
+    await expect(client.getResourceBannerData("12345")).rejects.toThrow();
   });
 
-  it("returns null for malformed member JSON", async () => {
+  it("throws for malformed member JSON", async () => {
     const mockFetch = makeMockFetch({
       [`${BBB_BASE}resources/12345`]: { status: 200, body: NOMINAL_RESOURCE_JSON },
       [`${BBB_BASE}members/99`]: { status: 200, body: '{"wrong":"shape"}' }
     });
 
     const client = new BuiltByBitResourceClient({ apiKey: "test-key" }, mockFetch);
-    const result = await client.getResourceBannerData("12345");
-
-    expect(result).toBeNull();
+    await expect(client.getResourceBannerData("12345")).rejects.toThrow();
   });
 
   it("returns MemberBannerData for a BuiltByBit member", async () => {

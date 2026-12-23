@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { MemoryCache } from "@mcbanners/cache";
 
 export interface BannerSourceFreshness {
@@ -6,6 +7,59 @@ export interface BannerSourceFreshness {
 }
 
 export type ReadBannerSourceFreshness = () => BannerSourceFreshness | undefined;
+
+/** Content address for the complete renderer input, including embedded logo data. */
+const modelTokens = new Map<string, symbol>();
+const RENDERER_REVISION = "mcbanners-renderer-v1";
+
+const stableValue = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(stableValue);
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value)
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([key, entry]) => [key, stableValue(entry)])
+    );
+  }
+  return value;
+};
+
+/** Hashes every effective input used by a renderer into one unambiguous key. */
+export const buildBannerRenderCacheKey = (input: {
+  readonly family: string;
+  readonly entity: unknown;
+  readonly format: string;
+  readonly settings: unknown;
+  readonly style: unknown;
+  readonly model: unknown;
+}): string => {
+  const renderInput = JSON.stringify(
+    stableValue([
+      RENDERER_REVISION,
+      input.family.toLowerCase(),
+      input.entity,
+      input.format.toLowerCase(),
+      input.settings,
+      input.style,
+      input.model
+    ])
+  );
+  return `banner-render:${createHash("sha256").update(renderInput).digest("hex")}`;
+};
+
+export const bannerModelDigest = (model: unknown): string =>
+  createHash("sha256")
+    .update(JSON.stringify(stableValue(model)))
+    .digest("hex");
+export const bannerModelToken = (digest: string): symbol => {
+  let token = modelTokens.get(digest);
+  if (token === undefined) {
+    token = Symbol(digest);
+    modelTokens.set(digest, token);
+    if (modelTokens.size > 512) modelTokens.delete(modelTokens.keys().next().value as string);
+  }
+  return token;
+};
 
 const imageSourceTokens = new WeakMap<Buffer, symbol | undefined>();
 
@@ -118,5 +172,11 @@ export const getSourceWithFreshness = async <T>(
   fetch: () => Promise<T>
 ): Promise<{ value: T; token: symbol | undefined }> => {
   if (cache === undefined) return { value: await fetch(), token: undefined };
-  return cache.getOrSetWithFreshness(key, fetch, { cacheNull: false });
+  // Client `null` now means an authoritative 404 only: fetchJson throws for
+  // throttling, server errors, malformed bodies, timeouts, and transport errors.
+  // Keep absence briefly so newly-created entities recover quickly.
+  return cache.getOrSetWithFreshness(key, fetch, {
+    cacheNull: true,
+    ttlMs: (value) => (value === null ? 15_000 : cache.getDefaultTtlMs())
+  });
 };

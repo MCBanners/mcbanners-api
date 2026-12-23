@@ -227,7 +227,7 @@ describe("PolymartResourceClient", () => {
     expect(result).toBeNull();
   });
 
-  it("returns null for malformed resource JSON", async () => {
+  it("throws for malformed resource JSON", async () => {
     const mockFetch = makeMockFetch({
       [`${POLYMART_BASE}getResourceInfo/?resource_id=123`]: {
         status: 200,
@@ -236,12 +236,10 @@ describe("PolymartResourceClient", () => {
     });
 
     const client = new PolymartResourceClient({}, mockFetch);
-    const result = await client.getResourceBannerData("123");
-
-    expect(result).toBeNull();
+    await expect(client.getResourceBannerData("123")).rejects.toThrow();
   });
 
-  it("returns null for resource JSON with missing required fields", async () => {
+  it("throws for resource JSON with missing required fields", async () => {
     const badJson = JSON.stringify({
       response: { resource: { id: 1, title: "Missing fields" } }
     });
@@ -250,9 +248,7 @@ describe("PolymartResourceClient", () => {
     });
 
     const client = new PolymartResourceClient({}, mockFetch);
-    const result = await client.getResourceBannerData("123");
-
-    expect(result).toBeNull();
+    await expect(client.getResourceBannerData("123")).rejects.toThrow();
   });
 
   it("returns TeamBannerData for a Polymart team", async () => {
