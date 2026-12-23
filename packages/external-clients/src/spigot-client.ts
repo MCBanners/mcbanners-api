@@ -1,6 +1,12 @@
 import type { AuthorBannerData, ResourceBannerData } from "@mcbanners/banner-renderer";
 import { z } from "zod";
-import { type FetchFn, fetchImageBase64, fetchJson, type HttpClientOptions } from "./http-client";
+import {
+  type FetchFn,
+  fetchImageBase64,
+  fetchJson,
+  fetchJsonLookup,
+  type HttpClientOptions
+} from "./http-client";
 import {
   type AuthorClient,
   absent,
@@ -68,13 +74,15 @@ export class SpigotResourceClient implements ResourceClient, AuthorClient {
 
   async lookupResourceBannerData(id: string): Promise<ClientLookupResult<ResourceBannerData>> {
     const resourceId = normalizeResourceId("SPIGOT", id);
-    const resource = await fetchJson(
+    const lookup = await fetchJsonLookup(
       `${SPIGOT_BASE_URL}getResource&id=${encodeURIComponent(resourceId)}`,
       SpigotResourceSchema,
       this.options,
       this.fetchFn
     );
-    if (resource === null) return absent;
+    if (lookup.kind === "absent") return absent;
+    if (lookup.kind !== "found") return unavailable;
+    const resource = lookup.data;
 
     const iconUrl = resource.icon_link.split("?")[0] ?? "";
     const logoBase64 = iconUrl ? await fetchImageBase64(iconUrl, this.options, this.fetchFn) : null;
@@ -110,13 +118,15 @@ export class SpigotResourceClient implements ResourceClient, AuthorClient {
 
   async lookupAuthorBannerData(id: string): Promise<ClientLookupResult<AuthorBannerData>> {
     const authorId = normalizeResourceId("SPIGOT", id);
-    const author = await fetchJson(
+    const lookup = await fetchJsonLookup(
       `${SPIGOT_BASE_URL}getAuthor&id=${encodeURIComponent(authorId)}`,
       SpigotAuthorSchema,
       this.options,
       this.fetchFn
     );
-    if (author === null) return absent;
+    if (lookup.kind === "absent") return absent;
+    if (lookup.kind !== "found") return unavailable;
+    const author = lookup.data;
 
     const resources = await this.getAllResourcesByAuthor(authorId);
     if (resources === null) return unavailable;

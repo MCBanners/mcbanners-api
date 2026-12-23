@@ -178,19 +178,6 @@ export const getOrRenderBannerImage = async (
       isFresh: (image) =>
         image !== null && imageSourceTokens.get(image) === sourceToken && sourceIsCurrent(),
       cacheResult: (image) => image !== null && sourceIsCurrent(),
-      ...(readSourceFreshness === undefined
-        ? {}
-        : {
-            ttlMs: () => {
-              const current = readSourceFreshness();
-              return current !== undefined && current.token === sourceToken
-                ? Math.min(
-                    cache.getDefaultTtlMs(),
-                    current.remainingTtlMs ?? cache.getDefaultTtlMs()
-                  )
-                : 0;
-            }
-          }),
       byteEstimate: (image) => image.length
     });
 

@@ -1,6 +1,11 @@
 import type { AuthorBannerData, ResourceBannerData } from "@mcbanners/banner-renderer";
 import { z } from "zod";
-import { type FetchFn, fetchImageBase64, fetchJson, type HttpClientOptions } from "./http-client";
+import {
+  type FetchFn,
+  fetchImageBase64,
+  fetchJsonLookup,
+  type HttpClientOptions
+} from "./http-client";
 import {
   type AuthorClient,
   absent,
@@ -73,13 +78,15 @@ export class OreResourceClient implements ResourceClient, AuthorClient {
     // Java: pluginId.toLowerCase(Locale.ROOT)
     const pluginId = normalizeResourceId("ORE", id);
 
-    const project = await fetchJson(
+    const lookup = await fetchJsonLookup(
       `${ORE_BASE_URL}/projects/${encodeURIComponent(pluginId)}`,
       OreProjectSchema,
       this.options,
       this.makeAuthFetchFn(token)
     );
-    if (project === null) return absent;
+    if (lookup.kind === "absent") return absent;
+    if (lookup.kind !== "found") return unavailable;
+    const project = lookup.data;
 
     const logoBase64 = project.icon_url
       ? await fetchImageBase64(project.icon_url, this.options, this.fetchFn)
@@ -108,13 +115,14 @@ export class OreResourceClient implements ResourceClient, AuthorClient {
     if (token === null) return unavailable;
 
     const authorId = normalizeResourceId("ORE", id);
-    const data = await fetchJson(
+    const lookup = await fetchJsonLookup(
       `${ORE_BASE_URL}/projects?owner=${encodeURIComponent(authorId)}`,
       OreAuthorProjectsSchema,
       this.options,
       this.makeAuthFetchFn(token)
     );
-    if (data === null) return absent;
+    if (lookup.kind !== "found") return unavailable;
+    const data = lookup.data;
     if (data.result.length === 0) return unavailable;
 
     const totals = data.result.reduce(

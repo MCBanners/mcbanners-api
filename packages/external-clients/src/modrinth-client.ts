@@ -1,6 +1,12 @@
 import type { AuthorBannerData, ResourceBannerData } from "@mcbanners/banner-renderer";
 import { z } from "zod";
-import { type FetchFn, fetchImageBase64, fetchJson, type HttpClientOptions } from "./http-client";
+import {
+  type FetchFn,
+  fetchImageBase64,
+  fetchJson,
+  fetchJsonLookup,
+  type HttpClientOptions
+} from "./http-client";
 import {
   type AuthorClient,
   absent,
@@ -51,13 +57,15 @@ export class ModrinthResourceClient implements ResourceClient, AuthorClient {
 
   async lookupResourceBannerData(id: string): Promise<ClientLookupResult<ResourceBannerData>> {
     const resourceId = normalizeResourceId("MODRINTH", id);
-    const project = await fetchJson(
+    const lookup = await fetchJsonLookup(
       `${MODRINTH_BASE_URL}/project/${encodeURIComponent(resourceId)}`,
       ModrinthProjectSchema,
       this.options,
       this.fetchFn
     );
-    if (project === null) return absent;
+    if (lookup.kind === "absent") return absent;
+    if (lookup.kind !== "found") return unavailable;
+    const project = lookup.data;
 
     const members = await fetchJson(
       `${MODRINTH_BASE_URL}/project/${encodeURIComponent(resourceId)}/members`,
@@ -94,13 +102,15 @@ export class ModrinthResourceClient implements ResourceClient, AuthorClient {
 
   async lookupAuthorBannerData(id: string): Promise<ClientLookupResult<AuthorBannerData>> {
     const username = normalizeResourceId("MODRINTH", id);
-    const user = await fetchJson(
+    const lookup = await fetchJsonLookup(
       `${MODRINTH_BASE_URL}/user/${encodeURIComponent(username)}`,
       ModrinthMemberSchema.shape.user,
       this.options,
       this.fetchFn
     );
-    if (user === null) return absent;
+    if (lookup.kind === "absent") return absent;
+    if (lookup.kind !== "found") return unavailable;
+    const user = lookup.data;
 
     const projects = await fetchJson(
       `${MODRINTH_BASE_URL}/user/${encodeURIComponent(username)}/projects`,

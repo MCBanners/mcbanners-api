@@ -1,6 +1,12 @@
 import type { AuthorBannerData, ResourceBannerData } from "@mcbanners/banner-renderer";
 import { z } from "zod";
-import { type FetchFn, fetchImageBase64, fetchJson, type HttpClientOptions } from "./http-client";
+import {
+  type FetchFn,
+  fetchImageBase64,
+  fetchJson,
+  fetchJsonLookup,
+  type HttpClientOptions
+} from "./http-client";
 import {
   type AuthorClient,
   absent,
@@ -62,13 +68,15 @@ export class CurseForgeResourceClient implements ResourceClient, AuthorClient {
 
   async lookupResourceBannerData(id: string): Promise<ClientLookupResult<ResourceBannerData>> {
     const resourceId = normalizeResourceId("CURSEFORGE", id);
-    const resource = await fetchJson(
+    const lookup = await fetchJsonLookup(
       `${CFWIDGET_BASE_URL}${encodeURIComponent(resourceId)}`,
       CfWidgetResourceSchema,
       this.options,
       this.fetchFn
     );
-    if (resource === null) return absent;
+    if (lookup.kind === "absent") return absent;
+    if (lookup.kind !== "found") return unavailable;
+    const resource = lookup.data;
 
     // Java: members.stream().filter(m -> m.title().equalsIgnoreCase("Owner")).findFirst().orElse(null)
     const ownerMember = resource.members.find((m) => m.title.toLowerCase() === "owner");
@@ -106,13 +114,15 @@ export class CurseForgeResourceClient implements ResourceClient, AuthorClient {
     const authorPath = Number.isInteger(numericId)
       ? `author/${encodeURIComponent(normalizedId)}`
       : `author/search/${encodeURIComponent(normalizedId)}`;
-    const author = await fetchJson(
+    const lookup = await fetchJsonLookup(
       `${CFWIDGET_BASE_URL}${authorPath}`,
       CfWidgetAuthorSchema,
       this.options,
       this.fetchFn
     );
-    if (author === null) return absent;
+    if (lookup.kind === "absent") return absent;
+    if (lookup.kind !== "found") return unavailable;
+    const author = lookup.data;
 
     let totalDownloads = 0;
     for (

@@ -208,9 +208,9 @@ describe("SpigotResourceClient contract", () => {
     expect(await client.getResourceBannerData("1")).toBeNull();
   });
 
-  it("throws on malformed upstream JSON", async () => {
+  it("returns legacy null on malformed upstream JSON", async () => {
     const client: ResourceClient = new SpigotResourceClient({}, alwaysMalformed);
-    await expect(client.getResourceBannerData("1")).rejects.toThrow();
+    expect(await client.getResourceBannerData("1")).toBeNull();
   });
 });
 
@@ -238,9 +238,9 @@ describe("ModrinthResourceClient contract", () => {
     expect(await client.getResourceBannerData("test-mod")).toBeNull();
   });
 
-  it("throws on malformed upstream JSON", async () => {
+  it("returns legacy null on malformed upstream JSON", async () => {
     const client: ResourceClient = new ModrinthResourceClient({}, alwaysMalformed);
-    await expect(client.getResourceBannerData("test-mod")).rejects.toThrow();
+    expect(await client.getResourceBannerData("test-mod")).toBeNull();
   });
 
   it("returns null when members endpoint returns empty array (no author)", async () => {
@@ -276,9 +276,9 @@ describe("CurseForgeResourceClient contract", () => {
     expect(await client.getResourceBannerData("99")).toBeNull();
   });
 
-  it("throws on malformed upstream JSON", async () => {
+  it("returns legacy null on malformed upstream JSON", async () => {
     const client: ResourceClient = new CurseForgeResourceClient({}, alwaysMalformed);
-    await expect(client.getResourceBannerData("99")).rejects.toThrow();
+    expect(await client.getResourceBannerData("99")).toBeNull();
   });
 
   it("returns null when no Owner member exists in members array", async () => {
@@ -323,9 +323,9 @@ describe("HangarResourceClient contract", () => {
     expect(await client.getResourceBannerData("hangarorg/hangar-proj")).toBeNull();
   });
 
-  it("throws on malformed upstream JSON", async () => {
+  it("returns legacy null on malformed upstream JSON", async () => {
     const client: ResourceClient = new HangarResourceClient({}, alwaysMalformed);
-    await expect(client.getResourceBannerData("hangarorg/hangar-proj")).rejects.toThrow();
+    expect(await client.getResourceBannerData("hangarorg/hangar-proj")).toBeNull();
   });
 });
 
@@ -405,12 +405,12 @@ describe("BuiltByBitResourceClient contract", () => {
     expect(await client.getResourceBannerData("55")).toBeNull();
   });
 
-  it("throws on malformed upstream JSON", async () => {
+  it("returns legacy null on malformed upstream JSON", async () => {
     const client: ResourceClient = new BuiltByBitResourceClient(
       { apiKey: "test" },
       alwaysMalformed
     );
-    await expect(client.getResourceBannerData("55")).rejects.toThrow();
+    expect(await client.getResourceBannerData("55")).toBeNull();
   });
 });
 
@@ -437,8 +437,8 @@ describe("PolymartResourceClient contract", () => {
     expect(await client.getResourceBannerData("77")).toBeNull();
   });
 
-  it("throws on malformed upstream JSON", async () => {
+  it("returns legacy null on malformed upstream JSON", async () => {
     const client: ResourceClient = new PolymartResourceClient({}, alwaysMalformed);
-    await expect(client.getResourceBannerData("77")).rejects.toThrow();
+    expect(await client.getResourceBannerData("77")).toBeNull();
   });
 });

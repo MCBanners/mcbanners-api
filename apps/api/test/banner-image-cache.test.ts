@@ -4,6 +4,7 @@ import {
   AUTHORITATIVE_SOURCE_MISSING,
   bannerModelDigest,
   bannerModelToken,
+  getBannerImageRemainingTtlMs,
   getOrRenderBannerImage,
   getSourceWithFreshness,
   readWarmBannerImage
@@ -35,6 +36,32 @@ describe("banner image freshness", () => {
     await getOrRenderBannerImage(imageCache, `banner:${digest}`, render, token);
     await getOrRenderBannerImage(imageCache, `banner:${digest}`, render, bannerModelToken(digest));
     expect(renders).toBe(1);
+  });
+
+  it("retains a content-addressed image across source refresh with unchanged model", async () => {
+    const sourceCache = new MemoryCache({ ttlMs: 60_000, maxEntries: 4 });
+    const imageCache = new MemoryCache({ ttlMs: 60_000, maxEntries: 4 });
+    const model = { title: "unchanged", logo: "YWJj" };
+    const key = `banner:${bannerModelDigest(model)}`;
+    const token = bannerModelToken(key);
+    const image = Buffer.from("encoded image");
+    let renders = 0;
+    const render = async () => {
+      renders += 1;
+      return image;
+    };
+    sourceCache.set("source", model);
+    const readFreshness = () => {
+      const current = sourceCache.getEntryFreshness("source");
+      return current === undefined ? undefined : { token, remainingTtlMs: current.remainingTtlMs };
+    };
+
+    await getOrRenderBannerImage(imageCache, key, render, token, readFreshness);
+    sourceCache.set("source", structuredClone(model));
+    await getOrRenderBannerImage(imageCache, key, render, token, readFreshness);
+
+    expect(renders).toBe(1);
+    expect(imageCache.stats().hits).toBe(1);
   });
 
   it("short-caches authoritative absence and retries after its TTL", async () => {
@@ -122,7 +149,7 @@ describe("banner image freshness", () => {
     expect(imageCache.get<Buffer>("image")).toBeUndefined();
   });
 
-  it("caps rendered image TTL at the source TTL", async () => {
+  it("keeps family render TTL and caps response freshness at the source TTL", async () => {
     const sourceCache = new MemoryCache({ ttlMs: 40 });
     const imageCache = new MemoryCache({ ttlMs: 60_000 });
     sourceCache.set("source", "value");
@@ -136,7 +163,10 @@ describe("banner image freshness", () => {
       () => sourceCache.getEntryFreshness("source")
     );
 
-    expect(imageCache.getRemainingTtlMs("image")).toBeLessThanOrEqual(40);
+    expect(imageCache.getRemainingTtlMs("image")).toBeGreaterThan(40);
+    expect(
+      getBannerImageRemainingTtlMs(imageCache, "image", source?.remainingTtlMs)
+    ).toBeLessThanOrEqual(40);
   });
 
   it("does not cache a render if its source changes while rendering", async () => {

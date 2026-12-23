@@ -4,7 +4,13 @@ import type {
   ResourceBannerData
 } from "@mcbanners/banner-renderer";
 import { z } from "zod";
-import { type FetchFn, fetchImageBase64, fetchJson, type HttpClientOptions } from "./http-client";
+import {
+  type FetchFn,
+  fetchImageBase64,
+  fetchJson,
+  fetchJsonLookup,
+  type HttpClientOptions
+} from "./http-client";
 import {
   type AuthorClient,
   absent,
@@ -103,25 +109,27 @@ export class BuiltByBitResourceClient implements ResourceClient, AuthorClient, M
     const authFetch = this.makeAuthFetchFn();
     const resourceId = normalizeResourceId("BUILTBYBIT", id);
 
-    const resource = await fetchJson(
+    const lookup = await fetchJsonLookup(
       `${BBB_BASE_URL}resources/${encodeURIComponent(resourceId)}`,
       BbbResourceSchema,
       this.options,
       authFetch
     );
-    if (resource === null) return absent;
+    if (lookup.kind === "absent") return absent;
+    if (lookup.kind !== "found") return unavailable;
+    const resource = lookup.data;
 
     const r = resource.data;
 
-    const member = await fetchJson(
+    const memberLookup = await fetchJsonLookup(
       `${BBB_BASE_URL}members/${String(r.author_id)}`,
       BbbMemberSchema,
       this.options,
       authFetch
     );
-    if (member === null) return unavailable;
+    if (memberLookup.kind !== "found") return unavailable;
 
-    const a = member.data;
+    const a = memberLookup.data.data;
     const isPremium = r.price !== 0;
     const downloadCount = isPremium ? r.purchase_count : r.download_count;
 
@@ -148,13 +156,15 @@ export class BuiltByBitResourceClient implements ResourceClient, AuthorClient, M
   async lookupAuthorBannerData(id: string): Promise<ClientLookupResult<AuthorBannerData>> {
     const authFetch = this.makeAuthFetchFn();
     const authorId = normalizeResourceId("BUILTBYBIT", id);
-    const member = await fetchJson(
+    const lookup = await fetchJsonLookup(
       `${BBB_BASE_URL}members/${encodeURIComponent(authorId)}`,
       BbbMemberSchema,
       this.options,
       authFetch
     );
-    if (member === null) return absent;
+    if (lookup.kind === "absent") return absent;
+    if (lookup.kind !== "found") return unavailable;
+    const member = lookup.data;
 
     const resources = await fetchJson(
       `${BBB_BASE_URL}resources/authors/${encodeURIComponent(authorId)}`,
@@ -196,13 +206,15 @@ export class BuiltByBitResourceClient implements ResourceClient, AuthorClient, M
   async lookupMemberBannerData(id: string): Promise<ClientLookupResult<MemberBannerData>> {
     const authFetch = this.makeAuthFetchFn();
     const memberId = normalizeResourceId("BUILTBYBIT", id);
-    const member = await fetchJson(
+    const lookup = await fetchJsonLookup(
       `${BBB_BASE_URL}members/${encodeURIComponent(memberId)}`,
       BbbMemberSchema,
       this.options,
       authFetch
     );
-    if (member === null) return absent;
+    if (lookup.kind === "absent") return absent;
+    if (lookup.kind !== "found") return unavailable;
+    const member = lookup.data;
 
     const m = member.data;
     const logoBase64 = m.avatar_url

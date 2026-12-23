@@ -179,7 +179,7 @@ describe("BuiltByBitResourceClient", () => {
     expect(result).toBeNull();
   });
 
-  it("throws when resource returns 401 (bad/missing key)", async () => {
+  it("keeps 401 as legacy null and typed unavailable", async () => {
     const mockFetch = makeMockFetch({
       [`${BBB_BASE}resources/12345`]: {
         status: 401,
@@ -188,7 +188,8 @@ describe("BuiltByBitResourceClient", () => {
     });
 
     const client = new BuiltByBitResourceClient({}, mockFetch);
-    await expect(client.getResourceBannerData("12345")).rejects.toThrow();
+    expect(await client.getResourceBannerData("12345")).toBeNull();
+    expect(await client.lookupResourceBannerData("12345")).toEqual({ kind: "unavailable" });
   });
 
   it("returns null when member (author) returns 404", async () => {
@@ -206,23 +207,25 @@ describe("BuiltByBitResourceClient", () => {
 
   // ---- malformed JSON ----
 
-  it("throws for malformed resource JSON", async () => {
+  it("keeps malformed resource JSON as legacy null and typed unavailable", async () => {
     const mockFetch = makeMockFetch({
       [`${BBB_BASE}resources/12345`]: { status: 200, body: "not json" }
     });
 
     const client = new BuiltByBitResourceClient({ apiKey: "test-key" }, mockFetch);
-    await expect(client.getResourceBannerData("12345")).rejects.toThrow();
+    expect(await client.getResourceBannerData("12345")).toBeNull();
+    expect(await client.lookupResourceBannerData("12345")).toEqual({ kind: "unavailable" });
   });
 
-  it("throws for malformed member JSON", async () => {
+  it("keeps malformed secondary member JSON as legacy null and typed unavailable", async () => {
     const mockFetch = makeMockFetch({
       [`${BBB_BASE}resources/12345`]: { status: 200, body: NOMINAL_RESOURCE_JSON },
       [`${BBB_BASE}members/99`]: { status: 200, body: '{"wrong":"shape"}' }
     });
 
     const client = new BuiltByBitResourceClient({ apiKey: "test-key" }, mockFetch);
-    await expect(client.getResourceBannerData("12345")).rejects.toThrow();
+    expect(await client.getResourceBannerData("12345")).toBeNull();
+    expect(await client.lookupResourceBannerData("12345")).toEqual({ kind: "unavailable" });
   });
 
   it("returns MemberBannerData for a BuiltByBit member", async () => {

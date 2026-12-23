@@ -213,13 +213,14 @@ describe("SpigotResourceClient", () => {
     expect(await client.getAuthorBannerData("1")).toBeNull();
   });
 
-  it("throws on malformed JSON", async () => {
+  it("keeps the legacy null result and reports malformed JSON as unavailable", async () => {
     const mockFetch = makeMockFetch({
       [`${SPIGOT_BASE}bad`]: { status: 200, body: "not valid json{{" }
     });
 
     const client = new SpigotResourceClient({}, mockFetch);
-    await expect(client.getResourceBannerData("bad")).rejects.toThrow();
+    expect(await client.getResourceBannerData("bad")).toBeNull();
+    expect(await client.lookupResourceBannerData("bad")).toEqual({ kind: "unavailable" });
   });
 
   it("returns null when image fetch fails", async () => {
@@ -329,6 +330,7 @@ describe("SpigotResourceClient", () => {
     });
 
     const client = new SpigotResourceClient({}, mockFetch);
-    await expect(client.getAuthorBannerData("1")).rejects.toThrow();
+    expect(await client.getAuthorBannerData("1")).toBeNull();
+    expect(await client.lookupAuthorBannerData("1")).toEqual({ kind: "unavailable" });
   });
 });

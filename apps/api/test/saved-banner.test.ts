@@ -547,6 +547,11 @@ describe("GET /banner/saved/:mnemonic.:outputType", () => {
     const client = new FixtureResourceClient(FIXTURE_SPIGOT_RESOURCE);
     const resourceData = new MemoryCache({ ttlMs: 60_000, maxEntries: 100 });
     const resourceBannerImage = new MemoryCache({ ttlMs: 60_000, maxEntries: 100 });
+    const savedBannerImage = new MemoryCache({
+      ttlMs: 60_000,
+      maxEntries: 200,
+      maxBytes: 50_000_000
+    });
     const repository = new InMemorySavedBannerRepository([
       savedRow({
         mnemonic: "abcdefghijklmn",
@@ -558,7 +563,7 @@ describe("GET /banner/saved/:mnemonic.:outputType", () => {
     const app = createApp(
       createFixtureAdapter(MC_STATUS_FIXTURES),
       { SPIGOT: client },
-      { resourceData, bannerRenderImages: { resource: resourceBannerImage } },
+      { resourceData, savedBannerImage, bannerRenderImages: { resource: resourceBannerImage } },
       { savedBanners: repository }
     );
 
@@ -566,13 +571,18 @@ describe("GET /banner/saved/:mnemonic.:outputType", () => {
     const directBytes = Buffer.from(await direct.arrayBuffer());
     const saved = await app.request("/banner/saved/abcdefghijklmn.png");
     const savedBytes = Buffer.from(await saved.arrayBuffer());
+    const savedAgain = await app.request("/banner/saved/abcdefghijklmn.png");
+    const savedAgainBytes = Buffer.from(await savedAgain.arrayBuffer());
 
     expect(direct.status).toBe(200);
     expect(saved.status).toBe(200);
     expect(savedBytes.equals(directBytes)).toBe(true);
+    expect(savedAgainBytes.equals(directBytes)).toBe(true);
     expect(client.calls).toBe(1);
     expect(resourceBannerImage.stats().sets).toBe(1);
     expect(resourceBannerImage.stats().hits).toBe(1);
+    expect(savedBannerImage.stats().sets).toBe(1);
+    expect(savedBannerImage.stats().hits).toBe(1);
   });
 
   it("coalesces a marketplace lookup shared by different saved banners", async () => {
@@ -693,7 +703,7 @@ describe("GET /banner/saved/:mnemonic.:outputType", () => {
     expect(secondImage).not.toEqual(firstImage);
   });
 
-  it("does not cache an image if its source is replaced during rendering", async () => {
+  it("does not return or cache an image if its source is replaced during rendering", async () => {
     const refreshedData: ResourceBannerData = {
       ...FIXTURE_SPIGOT_RESOURCE,
       resource: { ...FIXTURE_SPIGOT_RESOURCE.resource, name: "Concurrent Replacement" }
@@ -729,8 +739,8 @@ describe("GET /banner/saved/:mnemonic.:outputType", () => {
 
     const first = await app.request("/banner/saved/abcdefghijklmn.png");
     const firstImage = new Uint8Array(await first.arrayBuffer());
-    expect(first.status).toBe(200);
-    expect(first.headers.get("Cache-Control")).toBe("no-store");
+    expect(first.status).toBe(503);
+    expect(await first.text()).toBe("");
     expect(replaced).toBe(true);
     expect(savedBannerImage.stats().sets).toBe(0);
 

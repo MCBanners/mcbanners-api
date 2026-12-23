@@ -24,6 +24,11 @@ const ALLOWED_IMAGE_CONTENT_TYPES = new Set<string>(allowedImageContentTypes);
 
 export const defaultMaxImageBytes = DEFAULT_MAX_IMAGE_BYTES;
 
+export type FetchJsonLookupResult<T> =
+  | { readonly kind: "found"; readonly data: T }
+  | { readonly kind: "absent" }
+  | { readonly kind: "unavailable" };
+
 interface FetchedImage {
   readonly base64: string;
   readonly byteLength: number;
@@ -106,6 +111,16 @@ export async function fetchJson<T>(
   options?: HttpClientOptions,
   fetchFn: FetchFn = fetch
 ): Promise<T | null> {
+  const result = await fetchJsonLookup(url, schema, options, fetchFn);
+  return result.kind === "found" ? result.data : null;
+}
+
+export async function fetchJsonLookup<T>(
+  url: string,
+  schema: z.ZodType<T>,
+  options?: HttpClientOptions,
+  fetchFn: FetchFn = fetch
+): Promise<FetchJsonLookupResult<T>> {
   const timeoutMs = options?.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const controller = new AbortController();
   const timer = setTimeout(() => {
@@ -118,15 +133,15 @@ export async function fetchJson<T>(
       headers: { "User-Agent": USER_AGENT }
     });
 
-    if (response.status === 404) return null;
-    // Only a definitive 404 means the entity is absent. Other HTTP statuses,
-    // transport errors, and invalid payloads must remain retryable failures.
-    if (!response.ok) throw new Error(`HTTP request failed with status ${response.status}`);
+    if (response.status === 404) return { kind: "absent" };
+    if (!response.ok) return { kind: "unavailable" };
 
     const json: unknown = await response.json();
     const result = schema.safeParse(json);
-    if (!result.success) throw new Error("HTTP response did not match the expected schema");
-    return result.data;
+    if (!result.success) return { kind: "unavailable" };
+    return { kind: "found", data: result.data };
+  } catch {
+    return { kind: "unavailable" };
   } finally {
     clearTimeout(timer);
   }

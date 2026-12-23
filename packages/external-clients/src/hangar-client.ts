@@ -1,6 +1,12 @@
 import type { AuthorBannerData, ResourceBannerData } from "@mcbanners/banner-renderer";
 import { z } from "zod";
-import { type FetchFn, fetchImageBase64, fetchJson, type HttpClientOptions } from "./http-client";
+import {
+  type FetchFn,
+  fetchImageBase64,
+  fetchJson,
+  fetchJsonLookup,
+  type HttpClientOptions
+} from "./http-client";
 import {
   type AuthorClient,
   absent,
@@ -82,13 +88,15 @@ export class HangarResourceClient implements ResourceClient, AuthorClient {
   async lookupResourceBannerData(id: string): Promise<ClientLookupResult<ResourceBannerData>> {
     // id is expected in "author/slug" format; the slash is meaningful in the path.
     const resourceId = normalizeResourceId("HANGAR", id);
-    const project = await fetchJson(
+    const lookup = await fetchJsonLookup(
       `${HANGAR_BASE_URL}/projects/${resourceId}`,
       HangarProjectSchema,
       this.options,
       this.fetchFn
     );
-    if (project === null) return absent;
+    if (lookup.kind === "absent") return absent;
+    if (lookup.kind !== "found") return unavailable;
+    const project = lookup.data;
 
     const avatarUrl = project.avatarUrl ?? null;
     const logoBase64 = avatarUrl
@@ -118,13 +126,15 @@ export class HangarResourceClient implements ResourceClient, AuthorClient {
 
   async lookupAuthorBannerData(id: string): Promise<ClientLookupResult<AuthorBannerData>> {
     const username = normalizeResourceId("HANGAR", id);
-    const user = await fetchJson(
+    const lookup = await fetchJsonLookup(
       `${HANGAR_BASE_URL}/users/${encodeURIComponent(username)}`,
       HangarUserSchema,
       this.options,
       this.fetchFn
     );
-    if (user === null) return absent;
+    if (lookup.kind === "absent") return absent;
+    if (lookup.kind !== "found") return unavailable;
+    const user = lookup.data;
 
     const projects: z.infer<typeof HangarProjectSchema>[] = [];
     let offset = 0;

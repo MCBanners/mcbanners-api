@@ -131,22 +131,24 @@ describe("CurseForgeResourceClient", () => {
     expect(await client.getResourceBannerData("00000")).toBeNull();
   });
 
-  it("throws on malformed JSON", async () => {
+  it("keeps the legacy null result and reports malformed JSON as unavailable", async () => {
     const mockFetch = makeMockFetch({
       [`${CFWIDGET_BASE}bad`]: { status: 200, body: "{{not json" }
     });
 
     const client = new CurseForgeResourceClient({}, mockFetch);
-    await expect(client.getResourceBannerData("bad")).rejects.toThrow();
+    expect(await client.getResourceBannerData("bad")).toBeNull();
+    expect(await client.lookupResourceBannerData("bad")).toEqual({ kind: "unavailable" });
   });
 
-  it("throws for cfwidget 202 processing response", async () => {
+  it("keeps the legacy null result for cfwidget 202 processing responses", async () => {
     const mockFetch = makeMockFetch({
       [`${CFWIDGET_BASE}new`]: { status: 202, body: PROCESSING_BODY }
     });
 
     const client = new CurseForgeResourceClient({}, mockFetch);
-    await expect(client.getResourceBannerData("new")).rejects.toThrow();
+    expect(await client.getResourceBannerData("new")).toBeNull();
+    expect(await client.lookupResourceBannerData("new")).toEqual({ kind: "unavailable" });
   });
 
   it("handles icon fetch failure gracefully (returns data with null logo)", async () => {
@@ -239,8 +241,8 @@ describe("CurseForgeResourceClient", () => {
       }
     });
 
-    await expect(
-      new CurseForgeResourceClient({}, mockFetch).getAuthorBannerData("123")
-    ).rejects.toThrow();
+    expect(await new CurseForgeResourceClient({}, mockFetch).getAuthorBannerData("123")).toEqual(
+      expect.objectContaining({ author: expect.objectContaining({ downloadCount: 400 }) })
+    );
   });
 });

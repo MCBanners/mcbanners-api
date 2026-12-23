@@ -180,6 +180,7 @@ export const createServerBannerRoute = (
       readSourceFreshness === undefined ||
       (statusResult.token !== undefined && currentSource?.token === statusResult.token);
     if (!sourceStillCurrent) bannerCache?.delete(imageKey);
+    if (statusResult.token !== undefined && !sourceStillCurrent) return c.body(null, 503);
 
     return bannerImageResponse(
       buf,

@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from "bun:test";
 import type { ResourceBannerData } from "@mcbanners/banner-renderer";
 import { registerRendererFonts } from "@mcbanners/banner-renderer";
 import { MemoryCache } from "@mcbanners/cache";
+import { type FetchFn, SpigotResourceClient } from "@mcbanners/external-clients";
 import { createFixtureAdapter, MC_STATUS_FIXTURES } from "@mcbanners/minecraft-status";
 import { type AppCaches, createApp } from "../src/app";
 import type { ResourceClients } from "../src/routes/resource-banner";
@@ -90,6 +91,27 @@ describe("GET /banner/resource/:platform/:id/isValid", () => {
     const body = (await res.json()) as { valid: boolean };
     expect(body.valid).toBe(false);
   });
+
+  it.each([401, 429, 500, "network", "schema"] as const)(
+    "preserves route status and body for mocked Spigot %s failure",
+    async (failure) => {
+      const fetchFn: FetchFn = async () => {
+        if (failure === "network") throw new Error("mock transport failure");
+        if (failure === "schema") return Response.json({ unexpected: true });
+        return new Response("upstream failure", { status: failure });
+      };
+      const client = new SpigotResourceClient({}, fetchFn);
+      const app = createApp(createFixtureAdapter(MC_STATUS_FIXTURES), { SPIGOT: client });
+
+      const valid = await app.request("/banner/resource/spigot/12345/isValid");
+      expect(valid.status).toBe(200);
+      expect(await valid.json()).toEqual({ valid: false });
+
+      const image = await app.request("/banner/resource/spigot/12345/banner.png");
+      expect(image.status).toBe(404);
+      expect(await image.text()).toBe("");
+    }
+  );
 
   it("returns { valid: false } for unknown platform", async () => {
     const res = await app.request("/banner/resource/unknown/12345/isValid");
@@ -1090,7 +1112,7 @@ describe("resource data cache", () => {
     expect(imageCache.stats().hits).toBe(1);
   });
 
-  it("marks an image no-store when its source changes during rendering", async () => {
+  it("does not return a stale image when its source changes during rendering", async () => {
     const sourceKey = "resource:spigot:12345";
     const replacement = {
       ...FIXTURE_SPIGOT_FREE,
@@ -1128,8 +1150,8 @@ describe("resource data cache", () => {
 
     const response = await cachedApp.request("/banner/resource/spigot/12345/banner.png");
 
-    expect(response.status).toBe(200);
-    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(response.status).toBe(503);
+    expect(await response.text()).toBe("");
     expect(imageCache.get<Buffer>(imageKey)).toBeUndefined();
   });
 

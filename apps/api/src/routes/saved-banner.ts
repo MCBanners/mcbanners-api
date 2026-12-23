@@ -447,14 +447,26 @@ export class SavedBannerRecallService {
         remainingTtlMs: current.ttlMs ?? cache.getDefaultTtlMs()
       };
     };
-    const image = await getOrRenderBannerImage(
-      cache,
-      key,
-      render,
-      imageToken,
-      sourceToken === undefined ? undefined : readFreshness
-    );
-    this.rememberImageSource(image, sourceToken);
+    const renderFromFamilyCache = async (): Promise<Buffer> => {
+      const image = await getOrRenderBannerImage(
+        cache,
+        key,
+        render,
+        imageToken,
+        sourceToken === undefined ? undefined : readFreshness
+      );
+      this.rememberImageSource(image, sourceToken);
+      return image;
+    };
+    const savedCache = this.caches.savedBannerImage;
+    if (savedCache === undefined) return renderFromFamilyCache();
+    const savedKey = `saved-render:${key}`;
+    const image = await savedCache.getOrSet(savedKey, renderFromFamilyCache, {
+      isFresh: () => this.imageCacheFreshness(row).ttlMs !== 0,
+      cacheResult: () => this.imageCacheFreshness(row).ttlMs !== 0,
+      ttlMs: Math.min(savedCache.getDefaultTtlMs(), cache.getDefaultTtlMs()),
+      byteEstimate: (buffer) => buffer.length
+    });
     return image;
   }
 
@@ -929,6 +941,9 @@ export const createSavedBannerRoute = (
 
       const sourceStillCurrent = recall.imageMatchesCurrentSource(row, buf);
       if (!sourceStillCurrent) caches.savedBannerImage?.delete(imageCacheKey);
+      if (!sourceStillCurrent && imageFreshness.sourceToken !== undefined) {
+        return c.body(null, 503);
+      }
       const remainingImageTtlMs =
         caches.savedBannerImage?.getRemainingTtlMs(imageCacheKey) ??
         (caches.savedBannerImage === undefined && Object.keys(caches).length === 0
