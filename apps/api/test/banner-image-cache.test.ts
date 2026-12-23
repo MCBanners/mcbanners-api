@@ -64,6 +64,49 @@ describe("banner image freshness", () => {
     expect(imageCache.stats().hits).toBe(1);
   });
 
+  it("keeps image identities stable across 600 entries in six 200-entry caches", async () => {
+    const caches = Array.from(
+      { length: 6 },
+      () => new MemoryCache({ ttlMs: 60_000, maxEntries: 200, maxBytes: 50_000_000 })
+    );
+    const renders = Array.from({ length: 600 }, () => 0);
+
+    for (let index = 0; index < 600; index += 1) {
+      const key = `family-${index % caches.length}:${index}`;
+      const cache = caches[index % caches.length];
+      if (cache === undefined) throw new Error("Expected image cache");
+      const token = bannerModelToken(key);
+      await getOrRenderBannerImage(
+        cache,
+        key,
+        async () => {
+          renders[index] = (renders[index] ?? 0) + 1;
+          return Buffer.from(key);
+        },
+        token
+      );
+    }
+
+    for (let index = 0; index < 600; index += 1) {
+      const key = `family-${index % caches.length}:${index}`;
+      const cache = caches[index % caches.length];
+      if (cache === undefined) throw new Error("Expected image cache");
+      await getOrRenderBannerImage(
+        cache,
+        key,
+        async () => {
+          renders[index] = (renders[index] ?? 0) + 1;
+          return Buffer.from(key);
+        },
+        bannerModelToken(key)
+      );
+    }
+
+    expect(renders.every((count) => count === 1)).toBe(true);
+    expect(caches.reduce((total, cache) => total + cache.stats().hits, 0)).toBe(600);
+    expect(caches.reduce((total, cache) => total + cache.stats().evictions, 0)).toBe(0);
+  });
+
   it("short-caches authoritative absence and retries after its TTL", async () => {
     const cache = new MemoryCache({ ttlMs: 60_000 });
     let now = 10_000;

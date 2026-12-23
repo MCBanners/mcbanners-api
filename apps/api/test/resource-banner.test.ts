@@ -1112,7 +1112,7 @@ describe("resource data cache", () => {
     expect(imageCache.stats().hits).toBe(1);
   });
 
-  it("does not return a stale image when its source changes during rendering", async () => {
+  it("returns the rendered snapshot without caching when its source changes during rendering", async () => {
     const sourceKey = "resource:spigot:12345";
     const replacement = {
       ...FIXTURE_SPIGOT_FREE,
@@ -1150,9 +1150,27 @@ describe("resource data cache", () => {
 
     const response = await cachedApp.request("/banner/resource/spigot/12345/banner.png");
 
-    expect(response.status).toBe(503);
-    expect(await response.text()).toBe("");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect((await response.arrayBuffer()).byteLength).toBeGreaterThan(0);
     expect(imageCache.get<Buffer>(imageKey)).toBeUndefined();
+  });
+
+  it("returns a valid no-store image when the source cache cannot admit its snapshot", async () => {
+    const dataCache = new MemoryCache({ maxEntries: 100, ttlMs: 60_000 });
+    dataCache.set = () => undefined;
+    const imageCache = new MemoryCache({ maxEntries: 100, ttlMs: 60_000 });
+    const cachedApp = makeApp(
+      { SPIGOT: new FixtureResourceClient(FIXTURE_SPIGOT_FREE) },
+      { resourceData: dataCache, resourceBannerImage: imageCache }
+    );
+
+    const response = await cachedApp.request("/banner/resource/spigot/12345/banner.png");
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect((await response.arrayBuffer()).byteLength).toBeGreaterThan(0);
+    expect(imageCache.stats().sets).toBe(0);
   });
 
   it("data cache hit avoids second upstream client call", async () => {

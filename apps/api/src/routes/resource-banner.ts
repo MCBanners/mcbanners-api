@@ -203,7 +203,6 @@ export const createResourceBannerRoute = (
       dataCache === undefined ||
       (sourceToken !== undefined && currentSource?.token === sourceToken);
     if (!sourceStillCurrent) bannerCache?.delete(imageKey);
-    if (!sourceStillCurrent) return c.body(null, 503);
 
     return bannerImageResponse(
       buf,

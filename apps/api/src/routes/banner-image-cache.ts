@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { MemoryCache } from "@mcbanners/cache";
 
 export interface BannerSourceFreshness {
-  readonly token: symbol;
+  readonly token: symbol | string;
   readonly remainingTtlMs?: number;
 }
 
@@ -13,7 +13,6 @@ export const AUTHORITATIVE_SOURCE_MISSING = Symbol("authoritative-source-missing
 const cachedAuthoritativeMissing = Object.freeze({ kind: "authoritative-missing" });
 
 /** Content address for the complete renderer input, including embedded logo data. */
-const modelTokens = new Map<string, symbol>();
 const sourceModelDigests = new Map<symbol, string>();
 const modelDigests = new WeakMap<object, string>();
 const structuredDigests = new WeakMap<object, string>();
@@ -109,17 +108,9 @@ const getBannerModelDigest = (model: unknown, sourceToken?: symbol): string => {
   return digest;
 };
 
-export const bannerModelToken = (digest: string): symbol => {
-  let token = modelTokens.get(digest);
-  if (token === undefined) {
-    token = Symbol(digest);
-    modelTokens.set(digest, token);
-    if (modelTokens.size > 512) modelTokens.delete(modelTokens.keys().next().value as string);
-  }
-  return token;
-};
+export const bannerModelToken = (digest: string): string => `banner-image:${digest}`;
 
-const imageSourceTokens = new WeakMap<Buffer, symbol | undefined>();
+const imageSourceTokens = new WeakMap<Buffer, symbol | string | undefined>();
 
 export const getBannerImageRemainingTtlMs = (
   cache: MemoryCache | undefined,
@@ -156,7 +147,7 @@ export const getOrRenderBannerImage = async (
   cache: MemoryCache | undefined,
   imageKey: string,
   render: () => Promise<Buffer>,
-  sourceToken: symbol | undefined,
+  sourceToken: symbol | string | undefined,
   readSourceFreshness?: ReadBannerSourceFreshness
 ): Promise<Buffer> => {
   const renderAndRemember = async (): Promise<Buffer> => {

@@ -140,7 +140,8 @@ const appMetrics: AppMetrics | undefined = runtimeConfig.metricsEnabled
         uptimeSeconds: Math.floor((Date.now() - startTime) / 1000),
         caches: {
           mcStatus: mcStatusCache.stats(),
-          bannerImage: bannerImageStats(),
+          bannerImage: serverBannerImageCache.stats(),
+          bannerImageAggregate: bannerImageStats(),
           savedBannerImage: savedBannerImageCache.stats(),
           serverBannerImage: serverBannerImageCache.stats(),
           resourceBannerImage: resourceBannerImageCache.stats(),

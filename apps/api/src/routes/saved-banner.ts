@@ -41,6 +41,7 @@ import {
 import { type BannerType, bannerTypeSchema, type ServiceBackend } from "@mcbanners/domain";
 import type {
   AuthorClient,
+  ClientLookupResult,
   MemberClient,
   ResourceClient,
   TeamClient
@@ -50,9 +51,11 @@ import type { MinecraftServerStatus, MinecraftStatusAdapter } from "@mcbanners/m
 import { type Context, Hono } from "hono";
 import type { AuthorClients } from "./author-banner";
 import {
+  AUTHORITATIVE_SOURCE_MISSING,
   bannerModelToken,
   buildBannerRenderCacheKey,
-  getOrRenderBannerImage
+  getOrRenderBannerImage,
+  getSourceWithFreshness
 } from "./banner-image-cache";
 import type { MemberClients } from "./member-banner";
 import type { ResourceClients } from "./resource-banner";
@@ -66,6 +69,14 @@ const ensureFonts = (): void => {
     registerRendererFonts();
     fontsRegistered = true;
   }
+};
+
+const sourceFromLookup = async <T>(
+  lookup: Promise<ClientLookupResult<T>>
+): Promise<T | null | typeof AUTHORITATIVE_SOURCE_MISSING> => {
+  const result = await lookup;
+  if (result.kind === "absent") return AUTHORITATIVE_SOURCE_MISSING;
+  return result.kind === "found" ? result.data : null;
 };
 
 type SavedBannerOutputType = "png" | "jpg";
@@ -306,6 +317,7 @@ const backendForAuthorBannerType = (bannerType: BannerType): ServiceBackend | nu
 
 export class SavedBannerRecallService {
   private readonly sourceTokenByImage = new WeakMap<Buffer, symbol | undefined>();
+  private readonly imageCacheByBuffer = new WeakMap<Buffer, { cache: MemoryCache; key: string }>();
 
   constructor(
     private readonly minecraftAdapter: MinecraftStatusAdapter,
@@ -425,6 +437,20 @@ export class SavedBannerRecallService {
     return current.ttlMs !== 0 && this.sourceTokenByImage.get(image) === current.sourceToken;
   }
 
+  rememberImageCache(image: Buffer, cache: MemoryCache, key: string): void {
+    this.imageCacheByBuffer.set(image, { cache, key });
+  }
+
+  imageRemainingTtlMs(row: SavedBannerRow, image: Buffer): number | undefined {
+    const sourceTtlMs = this.imageCacheFreshness(row).ttlMs;
+    if (sourceTtlMs === 0) return 0;
+    const imageCache = this.imageCacheByBuffer.get(image);
+    if (imageCache === undefined) return sourceTtlMs;
+    const imageTtlMs = imageCache.cache.getRemainingTtlMs(imageCache.key);
+    if (imageTtlMs === undefined) return 0;
+    return sourceTtlMs === undefined ? imageTtlMs : Math.min(sourceTtlMs, imageTtlMs);
+  }
+
   private async renderContentAddressed(
     row: SavedBannerRow,
     key: string,
@@ -459,15 +485,30 @@ export class SavedBannerRecallService {
       return image;
     };
     const savedCache = this.caches.savedBannerImage;
-    if (savedCache === undefined) return renderFromFamilyCache();
+    if (savedCache === undefined) {
+      const image = await renderFromFamilyCache();
+      this.rememberImageCache(image, cache, key);
+      return image;
+    }
     const savedKey = `saved-render:${key}`;
     const image = await savedCache.getOrSet(savedKey, renderFromFamilyCache, {
-      isFresh: () => this.imageCacheFreshness(row).ttlMs !== 0,
-      cacheResult: () => this.imageCacheFreshness(row).ttlMs !== 0,
-      ttlMs: Math.min(savedCache.getDefaultTtlMs(), cache.getDefaultTtlMs()),
+      isFresh: () => this.sourceMatchesToken(row, sourceToken),
+      cacheResult: () => this.sourceMatchesToken(row, sourceToken),
+      ttlMs: Math.min(
+        savedCache.getDefaultTtlMs(),
+        cache.getDefaultTtlMs(),
+        this.imageCacheFreshness(row).ttlMs ?? Number.POSITIVE_INFINITY
+      ),
       byteEstimate: (buffer) => buffer.length
     });
+    this.rememberImageSource(image, sourceToken);
+    this.rememberImageCache(image, savedCache, savedKey);
     return image;
+  }
+
+  private sourceMatchesToken(row: SavedBannerRow, sourceToken: symbol | undefined): boolean {
+    const current = this.imageCacheFreshness(row);
+    return current.ttlMs !== 0 && current.sourceToken === sourceToken;
   }
 
   private renderImageCacheFor(row: SavedBannerRow): MemoryCache | undefined {
@@ -491,14 +532,10 @@ export class SavedBannerRecallService {
   private async getSourceData<T>(
     cache: MemoryCache | undefined,
     key: string,
-    fetch: () => Promise<T>,
+    fetch: () => Promise<T | null | typeof AUTHORITATIVE_SOURCE_MISSING>,
     onSourceToken?: (token: symbol | undefined) => void
   ): Promise<T> {
-    if (cache === undefined) {
-      onSourceToken?.(undefined);
-      return fetch();
-    }
-    const result = await cache.getOrSetWithFreshness(key, fetch);
+    const result = await getSourceWithFreshness(cache, key, fetch);
     onSourceToken?.(result.token);
     return result.value;
   }
@@ -635,7 +672,10 @@ export class SavedBannerRecallService {
     const data = await this.getSourceData(
       this.caches.resourceData,
       key,
-      () => client.getResourceBannerData(normalizedId),
+      () =>
+        client.lookupResourceBannerData === undefined
+          ? client.getResourceBannerData(normalizedId)
+          : sourceFromLookup(client.lookupResourceBannerData(normalizedId)),
       (token) => {
         sourceToken = token;
         onSourceToken?.(token);
@@ -688,7 +728,10 @@ export class SavedBannerRecallService {
     const data = await this.getSourceData(
       this.caches.authorData,
       key,
-      () => client.getAuthorBannerData(normalizedId),
+      () =>
+        client.lookupAuthorBannerData === undefined
+          ? client.getAuthorBannerData(normalizedId)
+          : sourceFromLookup(client.lookupAuthorBannerData(normalizedId)),
       (token) => {
         sourceToken = token;
         onSourceToken?.(token);
@@ -739,7 +782,10 @@ export class SavedBannerRecallService {
     const data = await this.getSourceData(
       this.caches.memberData,
       `member:builtbybit:${normalizedId}`,
-      () => client.getMemberBannerData(normalizedId),
+      () =>
+        client.lookupMemberBannerData === undefined
+          ? client.getMemberBannerData(normalizedId)
+          : sourceFromLookup(client.lookupMemberBannerData(normalizedId)),
       (token) => {
         sourceToken = token;
         onSourceToken?.(token);
@@ -790,7 +836,10 @@ export class SavedBannerRecallService {
     const data = await this.getSourceData(
       this.caches.teamData,
       `team:polymart:${normalizedId}`,
-      () => client.getTeamBannerData(normalizedId),
+      () =>
+        client.lookupTeamBannerData === undefined
+          ? client.getTeamBannerData(normalizedId)
+          : sourceFromLookup(client.lookupTeamBannerData(normalizedId)),
       (token) => {
         sourceToken = token;
         onSourceToken?.(token);
@@ -911,6 +960,8 @@ export const createSavedBannerRoute = (
 
       const imageFreshness = recall.imageCacheFreshness(row);
       if (imageFreshness.ttlMs === 0) caches.savedBannerImage?.delete(imageCacheKey);
+      const hasSharedRenderCache =
+        caches.bannerRenderImage !== undefined || caches.bannerRenderImages !== undefined;
       const renderSavedBanner = async (): Promise<Buffer | null> => {
         let sourceToken: symbol | undefined;
         const image = await recall.render(row, outputType, (token) => {
@@ -920,9 +971,7 @@ export const createSavedBannerRoute = (
         return image;
       };
       const buf =
-        caches.bannerRenderImage !== undefined ||
-        caches.bannerRenderImages !== undefined ||
-        caches.savedBannerImage === undefined
+        hasSharedRenderCache || caches.savedBannerImage === undefined
           ? await renderSavedBanner()
           : await caches.savedBannerImage.getOrSet(imageCacheKey, renderSavedBanner, {
               isFresh: (image) => image !== null && recall.imageMatchesCurrentSource(row, image),
@@ -938,17 +987,13 @@ export const createSavedBannerRoute = (
       if (buf === null) {
         return c.body(null, 404);
       }
+      if (!hasSharedRenderCache && caches.savedBannerImage !== undefined) {
+        recall.rememberImageCache(buf, caches.savedBannerImage, imageCacheKey);
+      }
 
       const sourceStillCurrent = recall.imageMatchesCurrentSource(row, buf);
       if (!sourceStillCurrent) caches.savedBannerImage?.delete(imageCacheKey);
-      if (!sourceStillCurrent && imageFreshness.sourceToken !== undefined) {
-        return c.body(null, 503);
-      }
-      const remainingImageTtlMs =
-        caches.savedBannerImage?.getRemainingTtlMs(imageCacheKey) ??
-        (caches.savedBannerImage === undefined && Object.keys(caches).length === 0
-          ? undefined
-          : recall.imageCacheTtlMs(row));
+      const remainingImageTtlMs = recall.imageRemainingTtlMs(row, buf);
       const maxAgeSeconds = Math.floor(Math.min(60_000, remainingImageTtlMs ?? 60_000) / 1000);
       const staleWhileRevalidateSeconds =
         remainingImageTtlMs === undefined
