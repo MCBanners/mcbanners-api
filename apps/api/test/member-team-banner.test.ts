@@ -68,7 +68,7 @@ const makeApp = (
   );
 
 describe("member and team banner routes", () => {
-  it("serves warm member and team images before source-cache lookups", async () => {
+  it("reuses member and team images with unchanged cached source data", async () => {
     const memberClient = new FixtureMemberClient(MEMBER);
     const teamClient = new FixtureTeamClient(TEAM);
     const memberData = new MemoryCache({ ttlMs: 60_000, maxEntries: 50 });
@@ -101,8 +101,8 @@ describe("member and team banner routes", () => {
     expect(secondTeam.status).toBe(200);
     expect(memberClient.calls).toBe(1);
     expect(teamClient.calls).toBe(1);
-    expect(memberData.stats().hits).toBe(0);
-    expect(teamData.stats().hits).toBe(0);
+    expect(memberData.stats().hits).toBe(1);
+    expect(teamData.stats().hits).toBe(1);
     expect(memberImage.stats().hits).toBe(1);
     expect(teamImage.stats().hits).toBe(1);
   });

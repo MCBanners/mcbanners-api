@@ -41,8 +41,28 @@ const minecraftAdapter = isDev
 
 const { cacheTtl } = runtimeConfig;
 const mcStatusCache = new MemoryCache({ ttlMs: cacheTtl.minecraftStatusMs, maxEntries: 500 });
-const bannerImageCache = new MemoryCache({
+const serverBannerImageCache = new MemoryCache({
   ttlMs: cacheTtl.serverBannerImageMs,
+  maxEntries: 200,
+  maxBytes: 50_000_000
+});
+const resourceBannerImageCache = new MemoryCache({
+  ttlMs: cacheTtl.resourceBannerImageMs,
+  maxEntries: 200,
+  maxBytes: 50_000_000
+});
+const authorBannerImageCache = new MemoryCache({
+  ttlMs: cacheTtl.authorBannerImageMs,
+  maxEntries: 200,
+  maxBytes: 50_000_000
+});
+const memberBannerImageCache = new MemoryCache({
+  ttlMs: cacheTtl.memberBannerImageMs,
+  maxEntries: 200,
+  maxBytes: 50_000_000
+});
+const teamBannerImageCache = new MemoryCache({
+  ttlMs: cacheTtl.teamBannerImageMs,
   maxEntries: 200,
   maxBytes: 50_000_000
 });
@@ -50,29 +70,9 @@ const resourceDataCache = new MemoryCache({
   ttlMs: cacheTtl.marketplaceResourceMs,
   maxEntries: 500
 });
-const resourceBannerImageCache = new MemoryCache({
-  ttlMs: cacheTtl.resourceBannerImageMs,
-  maxEntries: 200,
-  maxBytes: 50_000_000
-});
 const authorDataCache = new MemoryCache({ ttlMs: cacheTtl.marketplaceAuthorMs, maxEntries: 500 });
-const authorBannerImageCache = new MemoryCache({
-  ttlMs: cacheTtl.authorBannerImageMs,
-  maxEntries: 200,
-  maxBytes: 50_000_000
-});
 const memberDataCache = new MemoryCache({ ttlMs: cacheTtl.marketplaceMemberMs, maxEntries: 500 });
-const memberBannerImageCache = new MemoryCache({
-  ttlMs: cacheTtl.memberBannerImageMs,
-  maxEntries: 200,
-  maxBytes: 50_000_000
-});
 const teamDataCache = new MemoryCache({ ttlMs: cacheTtl.marketplaceTeamMs, maxEntries: 500 });
-const teamBannerImageCache = new MemoryCache({
-  ttlMs: cacheTtl.teamBannerImageMs,
-  maxEntries: 200,
-  maxBytes: 50_000_000
-});
 const savedBannerDataCache = new MemoryCache({
   ttlMs: Math.max(
     cacheTtl.marketplaceResourceMs,
@@ -84,7 +84,6 @@ const savedBannerDataCache = new MemoryCache({
   maxBytes: 5_000_000
 });
 const savedBannerImageCache = new MemoryCache({
-  // Per-image TTLs are set from the matching source/render freshness limits.
   ttlMs: Math.max(
     cacheTtl.serverBannerImageMs,
     cacheTtl.resourceBannerImageMs,
@@ -115,24 +114,45 @@ const savedBannerRepository: SavedBannerRepository | null =
   savedBannerDb === null ? null : createSavedBannerRepository(savedBannerDb);
 
 const startTime = Date.now();
-
+const bannerImageStats = () => {
+  const stats = [
+    serverBannerImageCache.stats(),
+    resourceBannerImageCache.stats(),
+    authorBannerImageCache.stats(),
+    memberBannerImageCache.stats(),
+    teamBannerImageCache.stats()
+  ];
+  return stats.reduce(
+    (total, current) => ({
+      hits: total.hits + current.hits,
+      misses: total.misses + current.misses,
+      sets: total.sets + current.sets,
+      deletes: total.deletes + current.deletes,
+      evictions: total.evictions + current.evictions,
+      coalesced: total.coalesced + current.coalesced
+    }),
+    { hits: 0, misses: 0, sets: 0, deletes: 0, evictions: 0, coalesced: 0 }
+  );
+};
 const appMetrics: AppMetrics | undefined = runtimeConfig.metricsEnabled
   ? {
       getSnapshot: (): MetricsSnapshot => ({
         uptimeSeconds: Math.floor((Date.now() - startTime) / 1000),
         caches: {
           mcStatus: mcStatusCache.stats(),
-          bannerImage: bannerImageCache.stats(),
-          resourceData: resourceDataCache.stats(),
+          bannerImage: serverBannerImageCache.stats(),
+          bannerImageAggregate: bannerImageStats(),
+          savedBannerImage: savedBannerImageCache.stats(),
+          serverBannerImage: serverBannerImageCache.stats(),
           resourceBannerImage: resourceBannerImageCache.stats(),
-          authorData: authorDataCache.stats(),
           authorBannerImage: authorBannerImageCache.stats(),
-          memberData: memberDataCache.stats(),
           memberBannerImage: memberBannerImageCache.stats(),
-          teamData: teamDataCache.stats(),
           teamBannerImage: teamBannerImageCache.stats(),
-          savedBannerData: savedBannerDataCache.stats(),
-          savedBannerImage: savedBannerImageCache.stats()
+          resourceData: resourceDataCache.stats(),
+          authorData: authorDataCache.stats(),
+          memberData: memberDataCache.stats(),
+          teamData: teamDataCache.stats(),
+          savedBannerData: savedBannerDataCache.stats()
         }
       })
     }
@@ -152,15 +172,18 @@ const app = createApp(
   resourceClients,
   {
     mcStatus: mcStatusCache,
-    bannerImage: bannerImageCache,
+    bannerImage: serverBannerImageCache,
+    bannerRenderImages: {
+      server: serverBannerImageCache,
+      resource: resourceBannerImageCache,
+      author: authorBannerImageCache,
+      member: memberBannerImageCache,
+      team: teamBannerImageCache
+    },
     resourceData: resourceDataCache,
-    resourceBannerImage: resourceBannerImageCache,
     authorData: authorDataCache,
-    authorBannerImage: authorBannerImageCache,
     memberData: memberDataCache,
-    memberBannerImage: memberBannerImageCache,
     teamData: teamDataCache,
-    teamBannerImage: teamBannerImageCache,
     savedBannerData: savedBannerDataCache,
     savedBannerImage: savedBannerImageCache,
     savedBannerImageTtl: {

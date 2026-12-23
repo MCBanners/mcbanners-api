@@ -1,5 +1,6 @@
 import {
   buildMemberBannerNodes,
+  canonicalizeBannerStyleSettings,
   createCanvasSurface,
   encodeJpg,
   encodePng,
@@ -15,11 +16,14 @@ import type { MemoryCache } from "@mcbanners/cache";
 import { type MemberClient, normalizeResourceId } from "@mcbanners/external-clients";
 import { Hono } from "hono";
 import {
+  AUTHORITATIVE_SOURCE_MISSING,
   bannerImageResponse,
+  bannerModelToken,
+  buildBannerRenderCacheKey,
   getBannerImageRemainingTtlMs,
+  getOrCreateBannerRenderOptions,
   getOrRenderBannerImage,
-  getSourceWithFreshness,
-  readWarmBannerImage
+  getSourceWithFreshness
 } from "./banner-image-cache";
 import { extractRouteRemainder, parseResourceRoutePath } from "./resource-route-parser";
 
@@ -39,14 +43,24 @@ export const buildMemberBannerCacheKey = (
   platform: string,
   id: string,
   outputType: string,
-  rawQuery: Record<string, string>
+  rawQuery: Record<string, string>,
+  model: unknown = null,
+  sourceToken?: symbol
 ): string => {
-  const queryKey = Object.entries(rawQuery)
-    .sort((a, b) => a[0].localeCompare(b[0]))
-    .map(([k, v]) => `${k}=${v}`)
-    .join("&");
-
-  return `banner:member:${platform.toLowerCase()}:${normalizeResourceId(platform, id)}:${outputType.toLowerCase()}:${queryKey}`;
+  const options = getOrCreateBannerRenderOptions("member", rawQuery, () => ({
+    settings: parseMemberBannerSettings(rawQuery),
+    style: parseBannerStyleSettings(rawQuery) ?? undefined,
+    canonicalStyle: canonicalizeBannerStyleSettings(rawQuery)
+  }));
+  return buildBannerRenderCacheKey({
+    family: "member",
+    entity: [platform.toLowerCase(), normalizeResourceId(platform, id)],
+    format: outputType,
+    settings: options.settings,
+    style: options.canonicalStyle,
+    model,
+    sourceToken
+  });
 };
 
 export const createMemberBannerRoute = (
@@ -75,7 +89,17 @@ export const createMemberBannerRoute = (
       client === undefined
         ? Promise.resolve(null)
         : getSourceWithFreshness(memberCache, sourceKey, () =>
-            client.getMemberBannerData(normalizedId)
+            client.lookupMemberBannerData === undefined
+              ? client.getMemberBannerData(normalizedId)
+              : client
+                  .lookupMemberBannerData(normalizedId)
+                  .then((result) =>
+                    result.kind === "absent"
+                      ? AUTHORITATIVE_SOURCE_MISSING
+                      : result.kind === "found"
+                        ? result.data
+                        : null
+                  )
           ).then(({ value }) => value);
 
     if (action === "isValid") {
@@ -97,52 +121,64 @@ export const createMemberBannerRoute = (
 
     const outputType = match[1].toLowerCase();
     const rawQuery = Object.fromEntries(new URL(c.req.url).searchParams.entries());
-    const sourceFreshness = readSourceFreshness();
-
-    if (sourceFreshness !== undefined) {
-      ensureFonts();
-      const styleErrors = validateBannerStyleSettings(rawQuery);
-      if (styleErrors.length > 0) return c.json({ errors: styleErrors }, 400);
-
-      const warm = readWarmBannerImage(
-        bannerCache,
-        buildMemberBannerCacheKey(platform, normalizedId, outputType, rawQuery),
-        sourceFreshness
-      );
-      if (warm !== undefined) {
-        return bannerImageResponse(warm.image, outputType, warm.remainingTtlMs);
-      }
-    }
+    const styleErrors = validateBannerStyleSettings(rawQuery);
+    if (styleErrors.length > 0) return c.json({ errors: styleErrors }, 400);
 
     const { value: data, token: sourceToken } = await getSourceWithFreshness(
       memberCache,
       sourceKey,
-      () => client.getMemberBannerData(normalizedId)
+      () =>
+        client.lookupMemberBannerData === undefined
+          ? client.getMemberBannerData(normalizedId)
+          : client
+              .lookupMemberBannerData(normalizedId)
+              .then((result) =>
+                result.kind === "absent"
+                  ? AUTHORITATIVE_SOURCE_MISSING
+                  : result.kind === "found"
+                    ? result.data
+                    : null
+              )
     );
     if (data === null) return c.body(null, 404);
 
     ensureFonts();
 
-    const styleErrors = validateBannerStyleSettings(rawQuery);
-    if (styleErrors.length > 0) {
-      return c.json({ errors: styleErrors }, 400);
-    }
-    const style = parseBannerStyleSettings(rawQuery) ?? undefined;
+    const options = getOrCreateBannerRenderOptions("member", rawQuery, () => ({
+      settings: parseMemberBannerSettings(rawQuery),
+      style: parseBannerStyleSettings(rawQuery) ?? undefined,
+      canonicalStyle: canonicalizeBannerStyleSettings(rawQuery)
+    }));
+    const { settings, style } = options;
 
     const renderBanner = async (): Promise<Buffer> => {
-      const nodes = buildMemberBannerNodes(data, parseMemberBannerSettings(rawQuery), style);
+      const nodes = buildMemberBannerNodes(data, settings, style);
       const surface = createCanvasSurface(MEMBER_BANNER_WIDTH, MEMBER_BANNER_HEIGHT);
       for (const node of nodes) await renderNode(surface, node);
       return outputType === "jpg" ? encodeJpg(surface) : encodePng(surface);
     };
 
-    const imageKey = buildMemberBannerCacheKey(platform, normalizedId, outputType, rawQuery);
+    const imageKey = buildMemberBannerCacheKey(
+      platform,
+      normalizedId,
+      outputType,
+      rawQuery,
+      data,
+      sourceToken
+    );
+    const imageToken = bannerModelToken(imageKey);
+    const readModelFreshness = () => {
+      const current = readSourceFreshness();
+      return sourceToken !== undefined && current?.token === sourceToken
+        ? { token: imageToken, remainingTtlMs: current.remainingTtlMs }
+        : undefined;
+    };
     const buf = await getOrRenderBannerImage(
       bannerCache,
       imageKey,
       renderBanner,
-      sourceToken,
-      memberCache === undefined ? undefined : readSourceFreshness
+      imageToken,
+      memberCache === undefined ? undefined : readModelFreshness
     );
     const currentSource = readSourceFreshness();
     const sourceStillCurrent =

@@ -4,7 +4,7 @@
  * Cross-client contract verification.  Ensures every ResourceClient implementation:
  *   1. Returns a consistently shaped ResourceBannerData on success.
  *   2. Returns null on upstream 404.
- *   3. Returns null on malformed upstream JSON.
+ *   3. Propagates malformed and transient upstream failures.
  *   4. Sets the correct `backend` string.
  *   5. Does not leak raw upstream response fields into the normalized output.
  *
@@ -208,7 +208,7 @@ describe("SpigotResourceClient contract", () => {
     expect(await client.getResourceBannerData("1")).toBeNull();
   });
 
-  it("returns null on malformed upstream JSON", async () => {
+  it("returns legacy null on malformed upstream JSON", async () => {
     const client: ResourceClient = new SpigotResourceClient({}, alwaysMalformed);
     expect(await client.getResourceBannerData("1")).toBeNull();
   });
@@ -238,7 +238,7 @@ describe("ModrinthResourceClient contract", () => {
     expect(await client.getResourceBannerData("test-mod")).toBeNull();
   });
 
-  it("returns null on malformed upstream JSON", async () => {
+  it("returns legacy null on malformed upstream JSON", async () => {
     const client: ResourceClient = new ModrinthResourceClient({}, alwaysMalformed);
     expect(await client.getResourceBannerData("test-mod")).toBeNull();
   });
@@ -276,7 +276,7 @@ describe("CurseForgeResourceClient contract", () => {
     expect(await client.getResourceBannerData("99")).toBeNull();
   });
 
-  it("returns null on malformed upstream JSON", async () => {
+  it("returns legacy null on malformed upstream JSON", async () => {
     const client: ResourceClient = new CurseForgeResourceClient({}, alwaysMalformed);
     expect(await client.getResourceBannerData("99")).toBeNull();
   });
@@ -323,7 +323,7 @@ describe("HangarResourceClient contract", () => {
     expect(await client.getResourceBannerData("hangarorg/hangar-proj")).toBeNull();
   });
 
-  it("returns null on malformed upstream JSON", async () => {
+  it("returns legacy null on malformed upstream JSON", async () => {
     const client: ResourceClient = new HangarResourceClient({}, alwaysMalformed);
     expect(await client.getResourceBannerData("hangarorg/hangar-proj")).toBeNull();
   });
@@ -352,10 +352,10 @@ describe("OreResourceClient contract", () => {
     expect(data?.resource.lastUpdated).toBeNull();
   });
 
-  it("returns null when session auth fails", async () => {
+  it("throws when session auth fails", async () => {
     const authFails = makeMockFetch({ [ORE_AUTH_URL]: { status: 401, body: "" } });
     const client: ResourceClient = new OreResourceClient({}, authFails);
-    expect(await client.getResourceBannerData("ore-plugin")).toBeNull();
+    await expect(client.getResourceBannerData("ore-plugin")).rejects.toThrow();
   });
 
   it("returns null on project 404", async () => {
@@ -405,7 +405,7 @@ describe("BuiltByBitResourceClient contract", () => {
     expect(await client.getResourceBannerData("55")).toBeNull();
   });
 
-  it("returns null on malformed upstream JSON", async () => {
+  it("returns legacy null on malformed upstream JSON", async () => {
     const client: ResourceClient = new BuiltByBitResourceClient(
       { apiKey: "test" },
       alwaysMalformed
@@ -437,7 +437,7 @@ describe("PolymartResourceClient contract", () => {
     expect(await client.getResourceBannerData("77")).toBeNull();
   });
 
-  it("returns null on malformed upstream JSON", async () => {
+  it("returns legacy null on malformed upstream JSON", async () => {
     const client: ResourceClient = new PolymartResourceClient({}, alwaysMalformed);
     expect(await client.getResourceBannerData("77")).toBeNull();
   });

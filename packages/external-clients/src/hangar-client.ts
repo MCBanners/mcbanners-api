@@ -1,7 +1,21 @@
 import type { AuthorBannerData, ResourceBannerData } from "@mcbanners/banner-renderer";
 import { z } from "zod";
-import { type FetchFn, fetchImageBase64, fetchJson, type HttpClientOptions } from "./http-client";
-import type { AuthorClient, ResourceClient } from "./resource-client";
+import {
+  type FetchFn,
+  fetchImageBase64,
+  fetchJson,
+  fetchJsonLookup,
+  type HttpClientOptions
+} from "./http-client";
+import {
+  type AuthorClient,
+  absent,
+  type ClientLookupResult,
+  found,
+  legacyValue,
+  type ResourceClient,
+  unavailable
+} from "./resource-client";
 import { normalizeResourceId } from "./resource-id";
 
 const HANGAR_BASE_URL = "https://hangar.papermc.io/api/v1";
@@ -68,15 +82,21 @@ export class HangarResourceClient implements ResourceClient, AuthorClient {
   ) {}
 
   async getResourceBannerData(id: string): Promise<ResourceBannerData | null> {
+    return legacyValue(await this.lookupResourceBannerData(id));
+  }
+
+  async lookupResourceBannerData(id: string): Promise<ClientLookupResult<ResourceBannerData>> {
     // id is expected in "author/slug" format; the slash is meaningful in the path.
     const resourceId = normalizeResourceId("HANGAR", id);
-    const project = await fetchJson(
+    const lookup = await fetchJsonLookup(
       `${HANGAR_BASE_URL}/projects/${resourceId}`,
       HangarProjectSchema,
       this.options,
       this.fetchFn
     );
-    if (project === null) return null;
+    if (lookup.kind === "absent") return absent;
+    if (lookup.kind !== "found") return unavailable;
+    const project = lookup.data;
 
     const avatarUrl = project.avatarUrl ?? null;
     const logoBase64 = avatarUrl
@@ -86,7 +106,7 @@ export class HangarResourceClient implements ResourceClient, AuthorClient {
     // Java: avatar fallback to "" (empty string) instead of null; we use null.
     const lastUpdated = project.lastUpdated || null;
 
-    return {
+    return found({
       resource: {
         name: project.name,
         logoBase64: logoBase64 ?? null,
@@ -97,18 +117,24 @@ export class HangarResourceClient implements ResourceClient, AuthorClient {
       },
       author: { name: project.namespace.owner },
       backend: "HANGAR"
-    };
+    });
   }
 
   async getAuthorBannerData(id: string): Promise<AuthorBannerData | null> {
+    return legacyValue(await this.lookupAuthorBannerData(id));
+  }
+
+  async lookupAuthorBannerData(id: string): Promise<ClientLookupResult<AuthorBannerData>> {
     const username = normalizeResourceId("HANGAR", id);
-    const user = await fetchJson(
+    const lookup = await fetchJsonLookup(
       `${HANGAR_BASE_URL}/users/${encodeURIComponent(username)}`,
       HangarUserSchema,
       this.options,
       this.fetchFn
     );
-    if (user === null) return null;
+    if (lookup.kind === "absent") return absent;
+    if (lookup.kind !== "found") return unavailable;
+    const user = lookup.data;
 
     const projects: z.infer<typeof HangarProjectSchema>[] = [];
     let offset = 0;
@@ -121,7 +147,7 @@ export class HangarResourceClient implements ResourceClient, AuthorClient {
         this.options,
         this.fetchFn
       );
-      if (page === null) return null;
+      if (page === null) return unavailable;
       if (offset === 0) {
         expectedCount = page.pagination?.count ?? page.result.length;
       }
@@ -132,7 +158,7 @@ export class HangarResourceClient implements ResourceClient, AuthorClient {
       if (projects.length >= expectedCount) break;
     }
 
-    if (projects.length === 0) return null;
+    if (projects.length === 0) return unavailable;
 
     const logoBase64 = user.avatarUrl
       ? await fetchImageBase64(user.avatarUrl, this.options, this.fetchFn)
@@ -146,7 +172,7 @@ export class HangarResourceClient implements ResourceClient, AuthorClient {
       { downloads: 0, stars: 0, views: 0 }
     );
 
-    return {
+    return found({
       author: {
         name: user.name,
         resourceCount: expectedCount,
@@ -156,6 +182,6 @@ export class HangarResourceClient implements ResourceClient, AuthorClient {
         reviews: totals.views
       },
       backend: "HANGAR"
-    };
+    });
   }
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { z } from "zod";
 
-import { type FetchFn, fetchImageBase64, fetchJson } from "../src/http-client";
+import { type FetchFn, fetchImageBase64, fetchJson, fetchJsonLookup } from "../src/http-client";
 
 const JsonSchema = z.object({ ok: z.boolean() });
 const tinyPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
@@ -23,18 +23,28 @@ describe("fetchJson", () => {
     expect(result).toEqual({ ok: true });
   });
 
-  it.each([202, 401, 429, 500])("maps HTTP %p to null", async (status) => {
+  it("maps an authoritative 404 to null", async () => {
     const result = await fetchJson(
       "https://example.test/data",
       JsonSchema,
       {},
-      responseFetch(new Response("{}", { status }))
+      responseFetch(new Response("{}", { status: 404 }))
     );
-
     expect(result).toBeNull();
   });
 
-  it("maps timeout aborts to null", async () => {
+  it.each([202, 401, 429, 500])(
+    "keeps legacy null result for HTTP %p and marks it unavailable",
+    async (status) => {
+      const fetchFn = responseFetch(new Response("{}", { status }));
+      expect(await fetchJson("https://example.test/data", JsonSchema, {}, fetchFn)).toBeNull();
+      expect(await fetchJsonLookup("https://example.test/data", JsonSchema, {}, fetchFn)).toEqual({
+        kind: "unavailable"
+      });
+    }
+  );
+
+  it("keeps legacy null result on timeout and marks it unavailable", async () => {
     const abortingFetch: FetchFn = (_input, init) =>
       new Promise((_resolve, reject) => {
         init?.signal?.addEventListener("abort", () => {
@@ -42,29 +52,57 @@ describe("fetchJson", () => {
         });
       });
 
-    const result = await fetchJson(
-      "https://example.test/slow",
-      JsonSchema,
-      { timeoutMs: 1 },
-      abortingFetch
-    );
-
-    expect(result).toBeNull();
+    expect(
+      await fetchJson("https://example.test/slow", JsonSchema, { timeoutMs: 1 }, abortingFetch)
+    ).toBeNull();
+    expect(
+      await fetchJsonLookup(
+        "https://example.test/slow",
+        JsonSchema,
+        { timeoutMs: 1 },
+        abortingFetch
+      )
+    ).toEqual({ kind: "unavailable" });
   });
 
-  it("maps malformed JSON to null", async () => {
-    const result = await fetchJson(
-      "https://example.test/data",
-      JsonSchema,
-      {},
-      responseFetch(new Response("not json", { status: 200 }))
-    );
-
-    expect(result).toBeNull();
+  it("keeps legacy null result for malformed JSON and marks it unavailable", async () => {
+    const fetchFn = responseFetch(new Response("not json", { status: 200 }));
+    expect(await fetchJson("https://example.test/data", JsonSchema, {}, fetchFn)).toBeNull();
+    expect(await fetchJsonLookup("https://example.test/data", JsonSchema, {}, fetchFn)).toEqual({
+      kind: "unavailable"
+    });
   });
 });
 
 describe("fetchImageBase64", () => {
+  it("refetches a changed remote logo after the logo cache TTL", async () => {
+    let now = 10_000;
+    const realNow = Date.now;
+    let requests = 0;
+    const fetchFn: FetchFn = () => {
+      requests += 1;
+      return Promise.resolve(
+        new Response(new Uint8Array([0x89, 0x50, 0x4e, requests]), {
+          headers: { "Content-Type": "image/png" }
+        })
+      );
+    };
+    Date.now = () => now;
+    try {
+      const first = await fetchImageBase64("https://example.test/changed-logo.png", {}, fetchFn);
+      now += 300_001;
+      const refreshed = await fetchImageBase64(
+        "https://example.test/changed-logo.png",
+        {},
+        fetchFn
+      );
+      expect(refreshed).not.toBe(first);
+      expect(requests).toBe(2);
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
   it("reuses a successfully fetched image for the same URL", async () => {
     let requests = 0;
     const fetchFn: FetchFn = () => {

@@ -196,16 +196,31 @@ describe("SpigotResourceClient", () => {
     const client = new SpigotResourceClient({}, mockFetch);
     const result = await client.getResourceBannerData("99999");
     expect(result).toBeNull();
+    expect(await client.lookupResourceBannerData("99999")).toEqual({ kind: "absent" });
   });
 
-  it("returns null on malformed JSON", async () => {
+  it("does not classify a missing later author page as an authoritative author miss", async () => {
+    const mockFetch = makeMockFetch({
+      [`${SPIGOT_ACTION_BASE}getAuthor&id=1`]: { status: 200, body: AUTHOR_JSON },
+      [`${SPIGOT_ACTION_BASE}getResourcesByAuthor&id=1&page=1`]: {
+        status: 200,
+        body: JSON.stringify([authorResource("a", "10", "2")])
+      },
+      [`${SPIGOT_ACTION_BASE}getResourcesByAuthor&id=1&page=2`]: { status: 404, body: "" }
+    });
+    const client = new SpigotResourceClient({}, mockFetch);
+    expect(await client.lookupAuthorBannerData("1")).toEqual({ kind: "unavailable" });
+    expect(await client.getAuthorBannerData("1")).toBeNull();
+  });
+
+  it("keeps the legacy null result and reports malformed JSON as unavailable", async () => {
     const mockFetch = makeMockFetch({
       [`${SPIGOT_BASE}bad`]: { status: 200, body: "not valid json{{" }
     });
 
     const client = new SpigotResourceClient({}, mockFetch);
-    const result = await client.getResourceBannerData("bad");
-    expect(result).toBeNull();
+    expect(await client.getResourceBannerData("bad")).toBeNull();
+    expect(await client.lookupResourceBannerData("bad")).toEqual({ kind: "unavailable" });
   });
 
   it("returns null when image fetch fails", async () => {
@@ -301,7 +316,7 @@ describe("SpigotResourceClient", () => {
     expect(result?.author.logoBase64).toBeNull();
   });
 
-  it("returns null when a Spigot author resource page is malformed", async () => {
+  it("throws when a Spigot author resource page is malformed", async () => {
     const mockFetch = makeMockFetch({
       [`${SPIGOT_ACTION_BASE}getAuthor&id=1`]: { status: 200, body: AUTHOR_JSON },
       [`${SPIGOT_ACTION_BASE}getResourcesByAuthor&id=1&page=1`]: {
@@ -315,8 +330,7 @@ describe("SpigotResourceClient", () => {
     });
 
     const client = new SpigotResourceClient({}, mockFetch);
-    const result = await client.getAuthorBannerData("1");
-
-    expect(result).toBeNull();
+    expect(await client.getAuthorBannerData("1")).toBeNull();
+    expect(await client.lookupAuthorBannerData("1")).toEqual({ kind: "unavailable" });
   });
 });

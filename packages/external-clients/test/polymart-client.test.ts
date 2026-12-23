@@ -225,9 +225,10 @@ describe("PolymartResourceClient", () => {
     const result = await client.getResourceBannerData("99999");
 
     expect(result).toBeNull();
+    expect(await client.lookupResourceBannerData("99999")).toEqual({ kind: "absent" });
   });
 
-  it("returns null for malformed resource JSON", async () => {
+  it("keeps malformed resource JSON as legacy null and typed unavailable", async () => {
     const mockFetch = makeMockFetch({
       [`${POLYMART_BASE}getResourceInfo/?resource_id=123`]: {
         status: 200,
@@ -236,12 +237,11 @@ describe("PolymartResourceClient", () => {
     });
 
     const client = new PolymartResourceClient({}, mockFetch);
-    const result = await client.getResourceBannerData("123");
-
-    expect(result).toBeNull();
+    expect(await client.getResourceBannerData("123")).toBeNull();
+    expect(await client.lookupResourceBannerData("123")).toEqual({ kind: "unavailable" });
   });
 
-  it("returns null for resource JSON with missing required fields", async () => {
+  it("keeps resource JSON with missing fields as legacy null and typed unavailable", async () => {
     const badJson = JSON.stringify({
       response: { resource: { id: 1, title: "Missing fields" } }
     });
@@ -250,9 +250,8 @@ describe("PolymartResourceClient", () => {
     });
 
     const client = new PolymartResourceClient({}, mockFetch);
-    const result = await client.getResourceBannerData("123");
-
-    expect(result).toBeNull();
+    expect(await client.getResourceBannerData("123")).toBeNull();
+    expect(await client.lookupResourceBannerData("123")).toEqual({ kind: "unavailable" });
   });
 
   it("returns TeamBannerData for a Polymart team", async () => {
@@ -280,6 +279,21 @@ describe("PolymartResourceClient", () => {
 
     const client = new PolymartResourceClient({}, mockFetch);
     expect(await client.getTeamBannerData("404")).toBeNull();
+  });
+
+  it("treats HTTP 200 account payloads without a user or team as unavailable", async () => {
+    const emptyAccount = JSON.stringify({ response: {} });
+    const mockFetch = makeMockFetch({
+      [`${POLYMART_BASE}getAccountInfo/?user_id=404`]: { status: 200, body: emptyAccount },
+      [`${POLYMART_BASE}getAccountInfo/?team_id=404`]: { status: 200, body: emptyAccount }
+    });
+
+    const client = new PolymartResourceClient({}, mockFetch);
+
+    expect(await client.getAuthorBannerData("404")).toBeNull();
+    expect(await client.lookupAuthorBannerData("404")).toEqual({ kind: "unavailable" });
+    expect(await client.getTeamBannerData("404")).toBeNull();
+    expect(await client.lookupTeamBannerData("404")).toEqual({ kind: "unavailable" });
   });
 
   it("keeps Polymart team logo failures non-fatal", async () => {

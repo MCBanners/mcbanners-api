@@ -179,7 +179,7 @@ describe("BuiltByBitResourceClient", () => {
     expect(result).toBeNull();
   });
 
-  it("returns null when resource returns 401 (bad/missing key)", async () => {
+  it("keeps 401 as legacy null and typed unavailable", async () => {
     const mockFetch = makeMockFetch({
       [`${BBB_BASE}resources/12345`]: {
         status: 401,
@@ -188,9 +188,8 @@ describe("BuiltByBitResourceClient", () => {
     });
 
     const client = new BuiltByBitResourceClient({}, mockFetch);
-    const result = await client.getResourceBannerData("12345");
-
-    expect(result).toBeNull();
+    expect(await client.getResourceBannerData("12345")).toBeNull();
+    expect(await client.lookupResourceBannerData("12345")).toEqual({ kind: "unavailable" });
   });
 
   it("returns null when member (author) returns 404", async () => {
@@ -203,31 +202,30 @@ describe("BuiltByBitResourceClient", () => {
     const result = await client.getResourceBannerData("12345");
 
     expect(result).toBeNull();
+    expect(await client.lookupResourceBannerData("12345")).toEqual({ kind: "unavailable" });
   });
 
   // ---- malformed JSON ----
 
-  it("returns null for malformed resource JSON", async () => {
+  it("keeps malformed resource JSON as legacy null and typed unavailable", async () => {
     const mockFetch = makeMockFetch({
       [`${BBB_BASE}resources/12345`]: { status: 200, body: "not json" }
     });
 
     const client = new BuiltByBitResourceClient({ apiKey: "test-key" }, mockFetch);
-    const result = await client.getResourceBannerData("12345");
-
-    expect(result).toBeNull();
+    expect(await client.getResourceBannerData("12345")).toBeNull();
+    expect(await client.lookupResourceBannerData("12345")).toEqual({ kind: "unavailable" });
   });
 
-  it("returns null for malformed member JSON", async () => {
+  it("keeps malformed secondary member JSON as legacy null and typed unavailable", async () => {
     const mockFetch = makeMockFetch({
       [`${BBB_BASE}resources/12345`]: { status: 200, body: NOMINAL_RESOURCE_JSON },
       [`${BBB_BASE}members/99`]: { status: 200, body: '{"wrong":"shape"}' }
     });
 
     const client = new BuiltByBitResourceClient({ apiKey: "test-key" }, mockFetch);
-    const result = await client.getResourceBannerData("12345");
-
-    expect(result).toBeNull();
+    expect(await client.getResourceBannerData("12345")).toBeNull();
+    expect(await client.lookupResourceBannerData("12345")).toEqual({ kind: "unavailable" });
   });
 
   it("returns MemberBannerData for a BuiltByBit member", async () => {
@@ -259,6 +257,20 @@ describe("BuiltByBitResourceClient", () => {
 
     const client = new BuiltByBitResourceClient({ apiKey: "test-key" }, mockFetch);
     expect(await client.getMemberBannerData("404")).toBeNull();
+  });
+
+  it("does not classify an empty author resource list as missing author", async () => {
+    const mockFetch = makeMockFetch({
+      [`${BBB_BASE}members/99`]: { status: 200, body: NOMINAL_MEMBER_JSON },
+      [`${BBB_BASE}resources/authors/99`]: {
+        status: 200,
+        body: JSON.stringify({ data: { resources: [] } })
+      }
+    });
+
+    const client = new BuiltByBitResourceClient({ apiKey: "test-key" }, mockFetch);
+    expect(await client.lookupAuthorBannerData("99")).toEqual({ kind: "unavailable" });
+    expect(await client.getAuthorBannerData("99")).toBeNull();
   });
 
   it("keeps BuiltByBit member avatar failures non-fatal", async () => {

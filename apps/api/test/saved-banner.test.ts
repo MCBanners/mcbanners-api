@@ -14,6 +14,13 @@ import {
   type SavedBannerRepository,
   type SavedBannerRow
 } from "@mcbanners/db";
+import type {
+  AuthorClient,
+  ClientLookupResult,
+  MemberClient,
+  ResourceClient,
+  TeamClient
+} from "@mcbanners/external-clients";
 import {
   createFixtureAdapter,
   MC_STATUS_FIXTURES,
@@ -184,6 +191,178 @@ const makeSavedApp = (
     memberClients,
     teamClients
   );
+
+const makeLookupState = <T>(result: ClientLookupResult<T>) => ({
+  result,
+  calls: 0
+});
+
+const makeSharedAbsenceApp = (initial: "absent" | "unavailable" | "found" = "absent") => {
+  const makeResult = <T>(data: T): ClientLookupResult<T> =>
+    initial === "found"
+      ? { kind: "found", data }
+      : initial === "absent"
+        ? { kind: "absent" }
+        : { kind: "unavailable" };
+  const resourceState = makeLookupState(makeResult(FIXTURE_SPIGOT_RESOURCE));
+  const authorState = makeLookupState(makeResult(FIXTURE_SPIGOT_AUTHOR));
+  const memberState = makeLookupState(makeResult(FIXTURE_BUILTBYBIT_MEMBER));
+  const teamState = makeLookupState(makeResult(FIXTURE_POLYMART_TEAM));
+  const resourceClient: ResourceClient = {
+    getResourceBannerData: async () =>
+      resourceState.result.kind === "found" ? resourceState.result.data : null,
+    lookupResourceBannerData: async () => {
+      resourceState.calls += 1;
+      return resourceState.result;
+    }
+  };
+  const authorClient: AuthorClient = {
+    getAuthorBannerData: async () =>
+      authorState.result.kind === "found" ? authorState.result.data : null,
+    lookupAuthorBannerData: async () => {
+      authorState.calls += 1;
+      return authorState.result;
+    }
+  };
+  const memberClient: MemberClient = {
+    getMemberBannerData: async () =>
+      memberState.result.kind === "found" ? memberState.result.data : null,
+    lookupMemberBannerData: async () => {
+      memberState.calls += 1;
+      return memberState.result;
+    }
+  };
+  const teamClient: TeamClient = {
+    getTeamBannerData: async () =>
+      teamState.result.kind === "found" ? teamState.result.data : null,
+    lookupTeamBannerData: async () => {
+      teamState.calls += 1;
+      return teamState.result;
+    }
+  };
+  const repository = new InMemorySavedBannerRepository([
+    savedRow({ mnemonic: "abcdefghijklmn", type: 3, metadata: '{"resource_id":"shared"}' }),
+    savedRow({ mnemonic: "abcdefghijklmz", type: 2, metadata: '{"author_id":"shared"}' }),
+    savedRow({ mnemonic: "abcdefghijklmq", type: 11, metadata: '{"member_id":"shared"}' }),
+    savedRow({ mnemonic: "abcdefghijklmw", type: 14, metadata: '{"team_id":"shared"}' })
+  ]);
+  const caches = {
+    resourceData: new MemoryCache({ ttlMs: 60_000, maxEntries: 20 }),
+    authorData: new MemoryCache({ ttlMs: 60_000, maxEntries: 20 }),
+    memberData: new MemoryCache({ ttlMs: 60_000, maxEntries: 20 }),
+    teamData: new MemoryCache({ ttlMs: 60_000, maxEntries: 20 })
+  };
+  const app = createApp(
+    createFixtureAdapter(MC_STATUS_FIXTURES),
+    { SPIGOT: resourceClient },
+    caches,
+    { savedBanners: repository },
+    { SPIGOT: authorClient },
+    { BUILTBYBIT: memberClient },
+    { POLYMART: teamClient }
+  );
+  return {
+    app,
+    caches,
+    states: { resource: resourceState, author: authorState, member: memberState, team: teamState },
+    paths: [
+      {
+        family: "resource",
+        direct: "/banner/resource/spigot/shared/banner.png",
+        saved: "/banner/saved/abcdefghijklmn.png",
+        cache: caches.resourceData,
+        state: resourceState,
+        recover: () => {
+          resourceState.result = { kind: "found", data: FIXTURE_SPIGOT_RESOURCE };
+        }
+      },
+      {
+        family: "author",
+        direct: "/banner/author/spigot/shared/banner.png",
+        saved: "/banner/saved/abcdefghijklmz.png",
+        cache: caches.authorData,
+        state: authorState,
+        recover: () => {
+          authorState.result = { kind: "found", data: FIXTURE_SPIGOT_AUTHOR };
+        }
+      },
+      {
+        family: "member",
+        direct: "/banner/member/builtbybit/shared/banner.png",
+        saved: "/banner/saved/abcdefghijklmq.png",
+        cache: caches.memberData,
+        state: memberState,
+        recover: () => {
+          memberState.result = { kind: "found", data: FIXTURE_BUILTBYBIT_MEMBER };
+        }
+      },
+      {
+        family: "team",
+        direct: "/banner/team/polymart/shared/banner.png",
+        saved: "/banner/saved/abcdefghijklmw.png",
+        cache: caches.teamData,
+        state: teamState,
+        recover: () => {
+          teamState.result = { kind: "found", data: FIXTURE_POLYMART_TEAM };
+        }
+      }
+    ]
+  };
+};
+
+describe("direct and saved routes share authoritative absence results", () => {
+  it("returns 404 for direct then saved lookups across all marketplace families", async () => {
+    const { app, paths } = makeSharedAbsenceApp();
+
+    for (const item of paths) {
+      expect((await app.request(item.direct)).status).toBe(404);
+      expect((await app.request(item.saved)).status).toBe(404);
+      expect(item.state.calls).toBe(1);
+      expect(item.cache.stats().sets).toBe(1);
+    }
+  });
+
+  it("returns 404 for saved then direct lookups across all marketplace families", async () => {
+    const { app, paths } = makeSharedAbsenceApp();
+
+    for (const item of paths) {
+      expect((await app.request(item.saved)).status).toBe(404);
+      expect((await app.request(item.direct)).status).toBe(404);
+      expect(item.state.calls).toBe(1);
+      expect(item.cache.stats().sets).toBe(1);
+    }
+  });
+
+  it("does not cache transient failures and recovers across direct and saved routes", async () => {
+    const { app, paths } = makeSharedAbsenceApp("unavailable");
+
+    for (const item of paths) {
+      expect((await app.request(item.direct)).status).toBe(404);
+      expect((await app.request(item.saved)).status).toBe(404);
+      expect(item.state.calls).toBe(2);
+      expect(item.cache.stats().sets).toBe(0);
+
+      item.recover();
+      expect((await app.request(item.direct)).status).toBe(200);
+      expect((await app.request(item.saved)).status).toBe(200);
+      expect(item.state.calls).toBe(3);
+    }
+  });
+
+  it("expires authoritative absence and recovers saved then direct across all families", async () => {
+    const { app, paths } = makeSharedAbsenceApp();
+    for (const item of paths) expect((await app.request(item.direct)).status).toBe(404);
+
+    await Bun.sleep(15_020);
+
+    for (const item of paths) {
+      item.recover();
+      expect((await app.request(item.saved)).status).toBe(200);
+      expect((await app.request(item.direct)).status).toBe(200);
+      expect(item.state.calls).toBe(2);
+    }
+  }, 20_000);
+});
 
 const savedRow = (
   overrides: Partial<SavedBannerRow> & Pick<SavedBannerRow, "mnemonic">
@@ -543,6 +722,54 @@ describe("GET /banner/saved/:mnemonic.:outputType", () => {
     expect(resourceData.stats().hits).toBe(2);
   });
 
+  it("reuses a direct render for a saved legacy-ordinal banner with matching metadata", async () => {
+    const client = new FixtureResourceClient(FIXTURE_SPIGOT_RESOURCE);
+    const resourceData = new MemoryCache({ ttlMs: 60_000, maxEntries: 100 });
+    const resourceBannerImage = new MemoryCache({ ttlMs: 60_000, maxEntries: 100 });
+    const savedBannerImage = new MemoryCache({
+      ttlMs: 60_000,
+      maxEntries: 200,
+      maxBytes: 50_000_000
+    });
+    const repository = new InMemorySavedBannerRepository([
+      savedRow({
+        mnemonic: "abcdefghijklmn",
+        type: 3,
+        metadata: '{"resource_id":"12345"}',
+        settings: "{}"
+      })
+    ]);
+    const app = createApp(
+      createFixtureAdapter(MC_STATUS_FIXTURES),
+      { SPIGOT: client },
+      { resourceData, savedBannerImage, bannerRenderImages: { resource: resourceBannerImage } },
+      { savedBanners: repository }
+    );
+
+    const direct = await app.request("/banner/resource/spigot/12345/banner.png");
+    const directBytes = Buffer.from(await direct.arrayBuffer());
+    const saved = await app.request("/banner/saved/abcdefghijklmn.png");
+    const savedBytes = Buffer.from(await saved.arrayBuffer());
+    const savedAgain = await app.request("/banner/saved/abcdefghijklmn.png");
+    const savedAgainBytes = Buffer.from(await savedAgain.arrayBuffer());
+    resourceData.set("resource:spigot:12345", { ...FIXTURE_SPIGOT_RESOURCE });
+    const refreshed = await app.request("/banner/saved/abcdefghijklmn.png");
+    const refreshedBytes = Buffer.from(await refreshed.arrayBuffer());
+
+    expect(direct.status).toBe(200);
+    expect(saved.status).toBe(200);
+    expect(savedBytes.equals(directBytes)).toBe(true);
+    expect(savedAgainBytes.equals(directBytes)).toBe(true);
+    expect(refreshed.status).toBe(200);
+    expect(refreshed.headers.get("Cache-Control")).not.toBe("no-store");
+    expect(refreshedBytes.equals(directBytes)).toBe(true);
+    expect(client.calls).toBe(1);
+    expect(resourceBannerImage.stats().sets).toBe(1);
+    expect(resourceBannerImage.stats().hits).toBe(1);
+    expect(savedBannerImage.stats().sets).toBe(1);
+    expect(savedBannerImage.stats().hits).toBe(2);
+  });
+
   it("coalesces a marketplace lookup shared by different saved banners", async () => {
     const client = new FixtureResourceClient(FIXTURE_SPIGOT_RESOURCE);
     const resourceData = new MemoryCache({ ttlMs: 60_000, maxEntries: 100 });
@@ -661,7 +888,7 @@ describe("GET /banner/saved/:mnemonic.:outputType", () => {
     expect(secondImage).not.toEqual(firstImage);
   });
 
-  it("does not cache an image if its source is replaced during rendering", async () => {
+  it("returns the rendered snapshot without caching if its source changes during rendering", async () => {
     const refreshedData: ResourceBannerData = {
       ...FIXTURE_SPIGOT_RESOURCE,
       resource: { ...FIXTURE_SPIGOT_RESOURCE.resource, name: "Concurrent Replacement" }
@@ -699,6 +926,7 @@ describe("GET /banner/saved/:mnemonic.:outputType", () => {
     const firstImage = new Uint8Array(await first.arrayBuffer());
     expect(first.status).toBe(200);
     expect(first.headers.get("Cache-Control")).toBe("no-store");
+    expect(firstImage.byteLength).toBeGreaterThan(0);
     expect(replaced).toBe(true);
     expect(savedBannerImage.stats().sets).toBe(0);
 
@@ -786,6 +1014,51 @@ describe("GET /banner/saved/:mnemonic.:outputType", () => {
     expect(remainingImageTtl).toBeLessThanOrEqual(2_000);
     // Cache-Control is expressed in whole seconds, so allow subsecond rounding drift.
     expect((maxAge + staleWhileRevalidate) * 1000).toBeLessThanOrEqual(remainingImageTtl + 999);
+  });
+
+  it("bounds Cache-Control by the content-addressed saved-image entry TTL", async () => {
+    const resourceData = new MemoryCache({ ttlMs: 60_000, maxEntries: 100 });
+    resourceData.set("resource:spigot:12345", FIXTURE_SPIGOT_RESOURCE);
+    const resourceBannerImage = new MemoryCache({ ttlMs: 60_000, maxEntries: 100 });
+    const savedBannerImage = new MemoryCache({ ttlMs: 60_000, maxEntries: 100 });
+    const getRemainingTtlMs = savedBannerImage.getRemainingTtlMs.bind(savedBannerImage);
+    savedBannerImage.getRemainingTtlMs = (key) =>
+      key.startsWith("saved-render:")
+        ? Math.min(7_000, getRemainingTtlMs(key) ?? 7_000)
+        : getRemainingTtlMs(key);
+    const repository = new InMemorySavedBannerRepository([
+      savedRow({
+        mnemonic: "abcdefghijklmn",
+        type: 3,
+        metadata: '{"resource_id":"12345"}'
+      })
+    ]);
+    const app = createApp(
+      createFixtureAdapter(MC_STATUS_FIXTURES),
+      { SPIGOT: new FixtureResourceClient(FIXTURE_SPIGOT_RESOURCE) },
+      {
+        resourceData,
+        resourceBannerImage,
+        savedBannerImage,
+        savedBannerImageTtl: {
+          server: 30_000,
+          resource: 10_000,
+          author: 30_000,
+          member: 30_000,
+          team: 30_000
+        },
+        bannerRenderImages: { resource: resourceBannerImage }
+      },
+      { savedBanners: repository }
+    );
+
+    const response = await app.request("/banner/saved/abcdefghijklmn.png");
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe(
+      "public, max-age=7, stale-while-revalidate=0"
+    );
+    expect(savedBannerImage.stats().sets).toBe(1);
   });
 
   it("recalls a Spigot resource saved banner", async () => {

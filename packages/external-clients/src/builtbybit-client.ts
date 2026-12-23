@@ -4,8 +4,23 @@ import type {
   ResourceBannerData
 } from "@mcbanners/banner-renderer";
 import { z } from "zod";
-import { type FetchFn, fetchImageBase64, fetchJson, type HttpClientOptions } from "./http-client";
-import type { AuthorClient, MemberClient, ResourceClient } from "./resource-client";
+import {
+  type FetchFn,
+  fetchImageBase64,
+  fetchJson,
+  fetchJsonLookup,
+  type HttpClientOptions
+} from "./http-client";
+import {
+  type AuthorClient,
+  absent,
+  type ClientLookupResult,
+  found,
+  legacyValue,
+  type MemberClient,
+  type ResourceClient,
+  unavailable
+} from "./resource-client";
 import { normalizeResourceId } from "./resource-id";
 
 const BBB_BASE_URL = "https://api.builtbybit.com/v1/";
@@ -87,32 +102,38 @@ export class BuiltByBitResourceClient implements ResourceClient, AuthorClient, M
   }
 
   async getResourceBannerData(id: string): Promise<ResourceBannerData | null> {
+    return legacyValue(await this.lookupResourceBannerData(id));
+  }
+
+  async lookupResourceBannerData(id: string): Promise<ClientLookupResult<ResourceBannerData>> {
     const authFetch = this.makeAuthFetchFn();
     const resourceId = normalizeResourceId("BUILTBYBIT", id);
 
-    const resource = await fetchJson(
+    const lookup = await fetchJsonLookup(
       `${BBB_BASE_URL}resources/${encodeURIComponent(resourceId)}`,
       BbbResourceSchema,
       this.options,
       authFetch
     );
-    if (resource === null) return null;
+    if (lookup.kind === "absent") return absent;
+    if (lookup.kind !== "found") return unavailable;
+    const resource = lookup.data;
 
     const r = resource.data;
 
-    const member = await fetchJson(
+    const memberLookup = await fetchJsonLookup(
       `${BBB_BASE_URL}members/${String(r.author_id)}`,
       BbbMemberSchema,
       this.options,
       authFetch
     );
-    if (member === null) return null;
+    if (memberLookup.kind !== "found") return unavailable;
 
-    const a = member.data;
+    const a = memberLookup.data.data;
     const isPremium = r.price !== 0;
     const downloadCount = isPremium ? r.purchase_count : r.download_count;
 
-    return {
+    return found({
       resource: {
         name: r.title,
         // Java: new Resource("", ...) — no resource icon/logo is fetched
@@ -125,19 +146,25 @@ export class BuiltByBitResourceClient implements ResourceClient, AuthorClient, M
       },
       author: { name: a.username },
       backend: "BUILTBYBIT"
-    };
+    });
   }
 
   async getAuthorBannerData(id: string): Promise<AuthorBannerData | null> {
+    return legacyValue(await this.lookupAuthorBannerData(id));
+  }
+
+  async lookupAuthorBannerData(id: string): Promise<ClientLookupResult<AuthorBannerData>> {
     const authFetch = this.makeAuthFetchFn();
     const authorId = normalizeResourceId("BUILTBYBIT", id);
-    const member = await fetchJson(
+    const lookup = await fetchJsonLookup(
       `${BBB_BASE_URL}members/${encodeURIComponent(authorId)}`,
       BbbMemberSchema,
       this.options,
       authFetch
     );
-    if (member === null) return null;
+    if (lookup.kind === "absent") return absent;
+    if (lookup.kind !== "found") return unavailable;
+    const member = lookup.data;
 
     const resources = await fetchJson(
       `${BBB_BASE_URL}resources/authors/${encodeURIComponent(authorId)}`,
@@ -145,7 +172,8 @@ export class BuiltByBitResourceClient implements ResourceClient, AuthorClient, M
       this.options,
       authFetch
     );
-    if (resources === null || resources.data.resources.length === 0) return null;
+    if (resources === null) return unavailable;
+    if (resources.data.resources.length === 0) return unavailable;
 
     const logoBase64 = member.data.avatar_url
       ? await fetchImageBase64(member.data.avatar_url, this.options, this.fetchFn)
@@ -158,7 +186,7 @@ export class BuiltByBitResourceClient implements ResourceClient, AuthorClient, M
       { downloads: 0, reviews: 0 }
     );
 
-    return {
+    return found({
       author: {
         name: member.data.username,
         resourceCount: member.data.resource_count,
@@ -168,26 +196,32 @@ export class BuiltByBitResourceClient implements ResourceClient, AuthorClient, M
         reviews: totals.reviews
       },
       backend: "BUILTBYBIT"
-    };
+    });
   }
 
   async getMemberBannerData(id: string): Promise<MemberBannerData | null> {
+    return legacyValue(await this.lookupMemberBannerData(id));
+  }
+
+  async lookupMemberBannerData(id: string): Promise<ClientLookupResult<MemberBannerData>> {
     const authFetch = this.makeAuthFetchFn();
     const memberId = normalizeResourceId("BUILTBYBIT", id);
-    const member = await fetchJson(
+    const lookup = await fetchJsonLookup(
       `${BBB_BASE_URL}members/${encodeURIComponent(memberId)}`,
       BbbMemberSchema,
       this.options,
       authFetch
     );
-    if (member === null) return null;
+    if (lookup.kind === "absent") return absent;
+    if (lookup.kind !== "found") return unavailable;
+    const member = lookup.data;
 
     const m = member.data;
     const logoBase64 = m.avatar_url
       ? await fetchImageBase64(m.avatar_url, this.options, this.fetchFn)
       : null;
 
-    return {
+    return found({
       member: {
         name: m.username,
         rank: rankForBuiltByBitMember(m),
@@ -197,7 +231,7 @@ export class BuiltByBitResourceClient implements ResourceClient, AuthorClient, M
         positiveFeedback: m.feedback_positive ?? 0,
         negativeFeedback: m.feedback_negative ?? 0
       }
-    };
+    });
   }
 
   /** Returns a fetch wrapper that injects `Authorization: Private {key}`. */

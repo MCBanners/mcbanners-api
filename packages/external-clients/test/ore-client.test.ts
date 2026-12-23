@@ -102,22 +102,24 @@ describe("OreResourceClient", () => {
     expect(authCallCount).toBe(1);
   });
 
-  it("returns null when authentication fails", async () => {
+  it("throws when authentication fails", async () => {
     const mockFetch = makeMockFetch({
       [`${ORE_BASE}/authenticate`]: { status: 401, body: "" }
     });
 
     const client = new OreResourceClient({}, mockFetch);
-    expect(await client.getResourceBannerData("myplugin")).toBeNull();
+    await expect(client.getResourceBannerData("myplugin")).rejects.toThrow(
+      "ORE authentication failed"
+    );
   });
 
-  it("returns null on auth endpoint malformed JSON", async () => {
+  it("throws on malformed authentication JSON", async () => {
     const mockFetch = makeMockFetch({
       [`${ORE_BASE}/authenticate`]: { status: 200, body: "{{bad" }
     });
 
     const client = new OreResourceClient({}, mockFetch);
-    expect(await client.getResourceBannerData("myplugin")).toBeNull();
+    await expect(client.getResourceBannerData("myplugin")).rejects.toThrow();
   });
 
   it("returns null when project is not found (404)", async () => {
@@ -130,7 +132,7 @@ describe("OreResourceClient", () => {
     expect(await client.getResourceBannerData("missing")).toBeNull();
   });
 
-  it("returns null when project JSON is malformed", async () => {
+  it("keeps malformed project JSON as legacy null and typed unavailable", async () => {
     const mockFetch = makeMockFetch({
       [`${ORE_BASE}/authenticate`]: { status: 200, body: AUTH_JSON },
       [`${ORE_BASE}/projects/myplugin`]: { status: 200, body: "not-json" }
@@ -138,6 +140,7 @@ describe("OreResourceClient", () => {
 
     const client = new OreResourceClient({}, mockFetch);
     expect(await client.getResourceBannerData("myplugin")).toBeNull();
+    expect(await client.lookupResourceBannerData("myplugin")).toEqual({ kind: "unavailable" });
   });
 
   it("handles icon fetch failure gracefully (returns data with null logo)", async () => {
@@ -169,6 +172,20 @@ describe("OreResourceClient", () => {
 
     expect(result).not.toBeNull();
     expect(result?.resource.logoBase64).toBeNull();
+  });
+
+  it("does not classify an empty project list as missing author", async () => {
+    const mockFetch = makeMockFetch({
+      [`${ORE_BASE}/authenticate`]: { status: 200, body: AUTH_JSON },
+      [`${ORE_BASE}/projects?owner=plugindev`]: {
+        status: 200,
+        body: JSON.stringify({ result: [] })
+      }
+    });
+
+    const client = new OreResourceClient({}, mockFetch);
+    expect(await client.lookupAuthorBannerData("PluginDev")).toEqual({ kind: "unavailable" });
+    expect(await client.getAuthorBannerData("PluginDev")).toBeNull();
   });
 
   it("two separate instances do not share session state", async () => {

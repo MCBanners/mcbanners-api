@@ -41,6 +41,7 @@ import {
 import { type BannerType, bannerTypeSchema, type ServiceBackend } from "@mcbanners/domain";
 import type {
   AuthorClient,
+  ClientLookupResult,
   MemberClient,
   ResourceClient,
   TeamClient
@@ -49,6 +50,13 @@ import { normalizeResourceId } from "@mcbanners/external-clients";
 import type { MinecraftServerStatus, MinecraftStatusAdapter } from "@mcbanners/minecraft-status";
 import { type Context, Hono } from "hono";
 import type { AuthorClients } from "./author-banner";
+import {
+  AUTHORITATIVE_SOURCE_MISSING,
+  bannerModelToken,
+  buildBannerRenderCacheKey,
+  getOrRenderBannerImage,
+  getSourceWithFreshness
+} from "./banner-image-cache";
 import type { MemberClients } from "./member-banner";
 import type { ResourceClients } from "./resource-banner";
 import type { TeamClients } from "./team-banner";
@@ -61,6 +69,14 @@ const ensureFonts = (): void => {
     registerRendererFonts();
     fontsRegistered = true;
   }
+};
+
+const sourceFromLookup = async <T>(
+  lookup: Promise<ClientLookupResult<T>>
+): Promise<T | null | typeof AUTHORITATIVE_SOURCE_MISSING> => {
+  const result = await lookup;
+  if (result.kind === "absent") return AUTHORITATIVE_SOURCE_MISSING;
+  return result.kind === "found" ? result.data : null;
 };
 
 type SavedBannerOutputType = "png" | "jpg";
@@ -137,6 +153,14 @@ interface SavedBannerCaches {
   readonly mcStatus?: MemoryCache;
   readonly savedBannerData?: MemoryCache;
   readonly savedBannerImage?: MemoryCache;
+  readonly bannerRenderImage?: MemoryCache;
+  readonly bannerRenderImages?: {
+    readonly server?: MemoryCache;
+    readonly resource?: MemoryCache;
+    readonly author?: MemoryCache;
+    readonly member?: MemoryCache;
+    readonly team?: MemoryCache;
+  };
   readonly resourceData?: MemoryCache;
   readonly authorData?: MemoryCache;
   readonly memberData?: MemoryCache;
@@ -293,6 +317,7 @@ const backendForAuthorBannerType = (bannerType: BannerType): ServiceBackend | nu
 
 export class SavedBannerRecallService {
   private readonly sourceTokenByImage = new WeakMap<Buffer, symbol | undefined>();
+  private readonly imageCacheByBuffer = new WeakMap<Buffer, { cache: MemoryCache; key: string }>();
 
   constructor(
     private readonly minecraftAdapter: MinecraftStatusAdapter,
@@ -412,17 +437,105 @@ export class SavedBannerRecallService {
     return current.ttlMs !== 0 && this.sourceTokenByImage.get(image) === current.sourceToken;
   }
 
+  rememberImageCache(image: Buffer, cache: MemoryCache, key: string): void {
+    this.imageCacheByBuffer.set(image, { cache, key });
+  }
+
+  imageRemainingTtlMs(row: SavedBannerRow, image: Buffer): number | undefined {
+    const sourceTtlMs = this.imageCacheFreshness(row).ttlMs;
+    if (sourceTtlMs === 0) return 0;
+    const imageCache = this.imageCacheByBuffer.get(image);
+    if (imageCache === undefined) return sourceTtlMs;
+    const imageTtlMs = imageCache.cache.getRemainingTtlMs(imageCache.key);
+    if (imageTtlMs === undefined) return 0;
+    return sourceTtlMs === undefined ? imageTtlMs : Math.min(sourceTtlMs, imageTtlMs);
+  }
+
+  private async renderContentAddressed(
+    row: SavedBannerRow,
+    key: string,
+    sourceToken: symbol | undefined,
+    render: () => Promise<Buffer>
+  ): Promise<Buffer> {
+    const cache = this.renderImageCacheFor(row);
+    if (cache === undefined) return render();
+    const imageToken = bannerModelToken(key);
+    const readFreshness = () => {
+      const current = this.imageCacheFreshness(row);
+      if (
+        current.ttlMs === 0 ||
+        (sourceToken !== undefined && current.sourceToken !== sourceToken)
+      ) {
+        return undefined;
+      }
+      return {
+        token: imageToken,
+        remainingTtlMs: current.ttlMs ?? cache.getDefaultTtlMs()
+      };
+    };
+    const renderFromFamilyCache = async (): Promise<Buffer> => {
+      const image = await getOrRenderBannerImage(
+        cache,
+        key,
+        render,
+        imageToken,
+        sourceToken === undefined ? undefined : readFreshness
+      );
+      this.rememberImageSource(image, sourceToken);
+      return image;
+    };
+    const savedCache = this.caches.savedBannerImage;
+    if (savedCache === undefined) {
+      const image = await renderFromFamilyCache();
+      this.rememberImageCache(image, cache, key);
+      return image;
+    }
+    const savedKey = `saved-render:${key}`;
+    const image = await savedCache.getOrSet(savedKey, renderFromFamilyCache, {
+      isFresh: () => this.sourceMatchesToken(row, sourceToken),
+      cacheResult: () => this.sourceMatchesToken(row, sourceToken),
+      ttlMs: Math.min(
+        savedCache.getDefaultTtlMs(),
+        cache.getDefaultTtlMs(),
+        this.imageCacheFreshness(row).ttlMs ?? Number.POSITIVE_INFINITY
+      ),
+      byteEstimate: (buffer) => buffer.length
+    });
+    this.rememberImageSource(image, sourceToken);
+    this.rememberImageCache(image, savedCache, savedKey);
+    return image;
+  }
+
+  private sourceMatchesToken(row: SavedBannerRow, sourceToken: symbol | undefined): boolean {
+    const current = this.imageCacheFreshness(row);
+    return current.ttlMs !== 0 && current.sourceToken === sourceToken;
+  }
+
+  private renderImageCacheFor(row: SavedBannerRow): MemoryCache | undefined {
+    const familyCaches = this.caches.bannerRenderImages;
+    if (familyCaches === undefined) return this.caches.bannerRenderImage;
+    try {
+      const type = decodeBannerTypeOrdinal(row.type);
+      if (type === "MINECRAFT_SERVER") return familyCaches.server ?? this.caches.bannerRenderImage;
+      if (backendForResourceBannerType(type) !== null)
+        return familyCaches.resource ?? this.caches.bannerRenderImage;
+      if (backendForAuthorBannerType(type) !== null)
+        return familyCaches.author ?? this.caches.bannerRenderImage;
+      if (type === "BUILTBYBIT_MEMBER") return familyCaches.member ?? this.caches.bannerRenderImage;
+      if (type === "POLYMART_TEAM") return familyCaches.team ?? this.caches.bannerRenderImage;
+    } catch {
+      return this.caches.bannerRenderImage;
+    }
+    return this.caches.bannerRenderImage;
+  }
+
   private async getSourceData<T>(
     cache: MemoryCache | undefined,
     key: string,
-    fetch: () => Promise<T>,
+    fetch: () => Promise<T | null | typeof AUTHORITATIVE_SOURCE_MISSING>,
     onSourceToken?: (token: symbol | undefined) => void
   ): Promise<T> {
-    if (cache === undefined) {
-      onSourceToken?.(undefined);
-      return fetch();
-    }
-    const result = await cache.getOrSetWithFreshness(key, fetch);
+    const result = await getSourceWithFreshness(cache, key, fetch);
     onSourceToken?.(result.token);
     return result.value;
   }
@@ -454,31 +567,39 @@ export class SavedBannerRecallService {
     validateSavedBannerMetadata(bannerType, metadata);
 
     if (bannerType === "MINECRAFT_SERVER") {
-      return await this.renderMinecraftServer(metadata, settings, outputType, onSourceToken);
+      return await this.renderMinecraftServer(row, metadata, settings, outputType, onSourceToken);
     }
 
     const backend = backendForResourceBannerType(bannerType);
     if (backend !== null) {
-      return await this.renderResource(backend, metadata, settings, outputType, onSourceToken);
+      return await this.renderResource(row, backend, metadata, settings, outputType, onSourceToken);
     }
 
     const authorBackend = backendForAuthorBannerType(bannerType);
     if (authorBackend !== null) {
-      return await this.renderAuthor(authorBackend, metadata, settings, outputType, onSourceToken);
+      return await this.renderAuthor(
+        row,
+        authorBackend,
+        metadata,
+        settings,
+        outputType,
+        onSourceToken
+      );
     }
 
     if (bannerType === "BUILTBYBIT_MEMBER") {
-      return await this.renderMember(metadata, settings, outputType, onSourceToken);
+      return await this.renderMember(row, metadata, settings, outputType, onSourceToken);
     }
 
     if (bannerType === "POLYMART_TEAM") {
-      return await this.renderTeam(metadata, settings, outputType, onSourceToken);
+      return await this.renderTeam(row, metadata, settings, outputType, onSourceToken);
     }
 
     throw new UnsupportedSavedBannerTypeError(bannerType);
   }
 
   private async renderMinecraftServer(
+    row: SavedBannerRow,
     metadata: SavedBannerJsonMap,
     settings: SavedBannerJsonMap,
     outputType: SavedBannerOutputType,
@@ -493,13 +614,15 @@ export class SavedBannerRecallService {
     const port = Number.isFinite(parsedPort) ? parsedPort : 25565;
     const statusResult = this.minecraftAdapter.getStatusWithFreshness;
     let status: MinecraftServerStatus | null;
+    let sourceToken: symbol | undefined;
     if (statusResult === undefined) {
       status = await this.minecraftAdapter.getStatus(host.toLowerCase(), port);
       onSourceToken?.(undefined);
     } else {
       const result = await statusResult.call(this.minecraftAdapter, host.toLowerCase(), port);
       status = result.value;
-      onSourceToken?.(result.token);
+      sourceToken = result.token;
+      onSourceToken?.(sourceToken);
     }
     if (status === null) {
       return null;
@@ -508,16 +631,26 @@ export class SavedBannerRecallService {
     ensureFonts();
     const style = parseBannerStyleSettings(settings) ?? undefined;
     const data = mapStatusToServerBannerData(status);
-    const nodes = buildServerBannerNodes(data, parseServerBannerSettings(settings), style);
-    const surface = createCanvasSurface(SERVER_BANNER_WIDTH, SERVER_BANNER_HEIGHT);
-    for (const node of nodes) {
-      await renderNode(surface, node);
-    }
-
-    return await encodeSurface(surface, outputType);
+    const parsedSettings = parseServerBannerSettings(settings);
+    const key = buildBannerRenderCacheKey({
+      family: "server",
+      entity: [host.toLowerCase(), port],
+      format: outputType,
+      settings: parsedSettings,
+      style: canonicalizeBannerStyleSettings(settings),
+      model: data,
+      sourceToken
+    });
+    return this.renderContentAddressed(row, key, sourceToken, async () => {
+      const nodes = buildServerBannerNodes(data, parsedSettings, style);
+      const surface = createCanvasSurface(SERVER_BANNER_WIDTH, SERVER_BANNER_HEIGHT);
+      for (const node of nodes) await renderNode(surface, node);
+      return encodeSurface(surface, outputType);
+    });
   }
 
   private async renderResource(
+    row: SavedBannerRow,
     backend: ServiceBackend,
     metadata: SavedBannerJsonMap,
     settings: SavedBannerJsonMap,
@@ -535,11 +668,18 @@ export class SavedBannerRecallService {
 
     const normalizedId = normalizeResourceId(backend, resourceId);
     const key = `resource:${backend.toLowerCase()}:${normalizedId}`;
+    let sourceToken: symbol | undefined;
     const data = await this.getSourceData(
       this.caches.resourceData,
       key,
-      () => client.getResourceBannerData(normalizedId),
-      onSourceToken
+      () =>
+        client.lookupResourceBannerData === undefined
+          ? client.getResourceBannerData(normalizedId)
+          : sourceFromLookup(client.lookupResourceBannerData(normalizedId)),
+      (token) => {
+        sourceToken = token;
+        onSourceToken?.(token);
+      }
     );
     if (data === null) {
       return null;
@@ -547,16 +687,26 @@ export class SavedBannerRecallService {
 
     ensureFonts();
     const style = parseBannerStyleSettings(settings) ?? undefined;
-    const nodes = buildResourceBannerNodes(data, parseResourceBannerSettings(settings), style);
-    const surface = createCanvasSurface(RESOURCE_BANNER_WIDTH, RESOURCE_BANNER_HEIGHT);
-    for (const node of nodes) {
-      await renderNode(surface, node);
-    }
-
-    return await encodeSurface(surface, outputType);
+    const parsedSettings = parseResourceBannerSettings(settings);
+    const renderKey = buildBannerRenderCacheKey({
+      family: "resource",
+      entity: [backend.toLowerCase(), normalizedId],
+      format: outputType,
+      settings: parsedSettings,
+      style: canonicalizeBannerStyleSettings(settings),
+      model: data,
+      sourceToken
+    });
+    return this.renderContentAddressed(row, renderKey, sourceToken, async () => {
+      const nodes = buildResourceBannerNodes(data, parsedSettings, style);
+      const surface = createCanvasSurface(RESOURCE_BANNER_WIDTH, RESOURCE_BANNER_HEIGHT);
+      for (const node of nodes) await renderNode(surface, node);
+      return encodeSurface(surface, outputType);
+    });
   }
 
   private async renderAuthor(
+    row: SavedBannerRow,
     backend: ServiceBackend,
     metadata: SavedBannerJsonMap,
     settings: SavedBannerJsonMap,
@@ -574,11 +724,18 @@ export class SavedBannerRecallService {
 
     const normalizedId = normalizeResourceId(backend, authorId);
     const key = `author:${backend.toLowerCase()}:${normalizedId}`;
+    let sourceToken: symbol | undefined;
     const data = await this.getSourceData(
       this.caches.authorData,
       key,
-      () => client.getAuthorBannerData(normalizedId),
-      onSourceToken
+      () =>
+        client.lookupAuthorBannerData === undefined
+          ? client.getAuthorBannerData(normalizedId)
+          : sourceFromLookup(client.lookupAuthorBannerData(normalizedId)),
+      (token) => {
+        sourceToken = token;
+        onSourceToken?.(token);
+      }
     );
     if (data === null) {
       return null;
@@ -586,16 +743,26 @@ export class SavedBannerRecallService {
 
     ensureFonts();
     const style = parseBannerStyleSettings(settings) ?? undefined;
-    const nodes = buildAuthorBannerNodes(data, parseAuthorBannerSettings(settings), style);
-    const surface = createCanvasSurface(AUTHOR_BANNER_WIDTH, AUTHOR_BANNER_HEIGHT);
-    for (const node of nodes) {
-      await renderNode(surface, node);
-    }
-
-    return await encodeSurface(surface, outputType);
+    const parsedSettings = parseAuthorBannerSettings(settings);
+    const renderKey = buildBannerRenderCacheKey({
+      family: "author",
+      entity: [backend.toLowerCase(), normalizedId],
+      format: outputType,
+      settings: parsedSettings,
+      style: canonicalizeBannerStyleSettings(settings),
+      model: data,
+      sourceToken
+    });
+    return this.renderContentAddressed(row, renderKey, sourceToken, async () => {
+      const nodes = buildAuthorBannerNodes(data, parsedSettings, style);
+      const surface = createCanvasSurface(AUTHOR_BANNER_WIDTH, AUTHOR_BANNER_HEIGHT);
+      for (const node of nodes) await renderNode(surface, node);
+      return encodeSurface(surface, outputType);
+    });
   }
 
   private async renderMember(
+    row: SavedBannerRow,
     metadata: SavedBannerJsonMap,
     settings: SavedBannerJsonMap,
     outputType: SavedBannerOutputType,
@@ -611,11 +778,18 @@ export class SavedBannerRecallService {
     }
 
     const normalizedId = normalizeResourceId("BUILTBYBIT", memberId);
+    let sourceToken: symbol | undefined;
     const data = await this.getSourceData(
       this.caches.memberData,
       `member:builtbybit:${normalizedId}`,
-      () => client.getMemberBannerData(normalizedId),
-      onSourceToken
+      () =>
+        client.lookupMemberBannerData === undefined
+          ? client.getMemberBannerData(normalizedId)
+          : sourceFromLookup(client.lookupMemberBannerData(normalizedId)),
+      (token) => {
+        sourceToken = token;
+        onSourceToken?.(token);
+      }
     );
     if (data === null) {
       return null;
@@ -623,16 +797,26 @@ export class SavedBannerRecallService {
 
     ensureFonts();
     const style = parseBannerStyleSettings(settings) ?? undefined;
-    const nodes = buildMemberBannerNodes(data, parseMemberBannerSettings(settings), style);
-    const surface = createCanvasSurface(MEMBER_BANNER_WIDTH, MEMBER_BANNER_HEIGHT);
-    for (const node of nodes) {
-      await renderNode(surface, node);
-    }
-
-    return await encodeSurface(surface, outputType);
+    const parsedSettings = parseMemberBannerSettings(settings);
+    const renderKey = buildBannerRenderCacheKey({
+      family: "member",
+      entity: ["builtbybit", normalizedId],
+      format: outputType,
+      settings: parsedSettings,
+      style: canonicalizeBannerStyleSettings(settings),
+      model: data,
+      sourceToken
+    });
+    return this.renderContentAddressed(row, renderKey, sourceToken, async () => {
+      const nodes = buildMemberBannerNodes(data, parsedSettings, style);
+      const surface = createCanvasSurface(MEMBER_BANNER_WIDTH, MEMBER_BANNER_HEIGHT);
+      for (const node of nodes) await renderNode(surface, node);
+      return encodeSurface(surface, outputType);
+    });
   }
 
   private async renderTeam(
+    row: SavedBannerRow,
     metadata: SavedBannerJsonMap,
     settings: SavedBannerJsonMap,
     outputType: SavedBannerOutputType,
@@ -648,11 +832,18 @@ export class SavedBannerRecallService {
     }
 
     const normalizedId = normalizeResourceId("POLYMART", teamId);
+    let sourceToken: symbol | undefined;
     const data = await this.getSourceData(
       this.caches.teamData,
       `team:polymart:${normalizedId}`,
-      () => client.getTeamBannerData(normalizedId),
-      onSourceToken
+      () =>
+        client.lookupTeamBannerData === undefined
+          ? client.getTeamBannerData(normalizedId)
+          : sourceFromLookup(client.lookupTeamBannerData(normalizedId)),
+      (token) => {
+        sourceToken = token;
+        onSourceToken?.(token);
+      }
     );
     if (data === null) {
       return null;
@@ -660,13 +851,22 @@ export class SavedBannerRecallService {
 
     ensureFonts();
     const style = parseBannerStyleSettings(settings) ?? undefined;
-    const nodes = buildTeamBannerNodes(data, parseTeamBannerSettings(settings), style);
-    const surface = createCanvasSurface(TEAM_BANNER_WIDTH, TEAM_BANNER_HEIGHT);
-    for (const node of nodes) {
-      await renderNode(surface, node);
-    }
-
-    return await encodeSurface(surface, outputType);
+    const parsedSettings = parseTeamBannerSettings(settings);
+    const renderKey = buildBannerRenderCacheKey({
+      family: "team",
+      entity: ["polymart", normalizedId],
+      format: outputType,
+      settings: parsedSettings,
+      style: canonicalizeBannerStyleSettings(settings),
+      model: data,
+      sourceToken
+    });
+    return this.renderContentAddressed(row, renderKey, sourceToken, async () => {
+      const nodes = buildTeamBannerNodes(data, parsedSettings, style);
+      const surface = createCanvasSurface(TEAM_BANNER_WIDTH, TEAM_BANNER_HEIGHT);
+      for (const node of nodes) await renderNode(surface, node);
+      return encodeSurface(surface, outputType);
+    });
   }
 }
 
@@ -760,6 +960,8 @@ export const createSavedBannerRoute = (
 
       const imageFreshness = recall.imageCacheFreshness(row);
       if (imageFreshness.ttlMs === 0) caches.savedBannerImage?.delete(imageCacheKey);
+      const hasSharedRenderCache =
+        caches.bannerRenderImage !== undefined || caches.bannerRenderImages !== undefined;
       const renderSavedBanner = async (): Promise<Buffer | null> => {
         let sourceToken: symbol | undefined;
         const image = await recall.render(row, outputType, (token) => {
@@ -769,7 +971,7 @@ export const createSavedBannerRoute = (
         return image;
       };
       const buf =
-        caches.savedBannerImage === undefined
+        hasSharedRenderCache || caches.savedBannerImage === undefined
           ? await renderSavedBanner()
           : await caches.savedBannerImage.getOrSet(imageCacheKey, renderSavedBanner, {
               isFresh: (image) => image !== null && recall.imageMatchesCurrentSource(row, image),
@@ -785,14 +987,13 @@ export const createSavedBannerRoute = (
       if (buf === null) {
         return c.body(null, 404);
       }
+      if (!hasSharedRenderCache && caches.savedBannerImage !== undefined) {
+        recall.rememberImageCache(buf, caches.savedBannerImage, imageCacheKey);
+      }
 
       const sourceStillCurrent = recall.imageMatchesCurrentSource(row, buf);
       if (!sourceStillCurrent) caches.savedBannerImage?.delete(imageCacheKey);
-      const remainingImageTtlMs =
-        caches.savedBannerImage?.getRemainingTtlMs(imageCacheKey) ??
-        (caches.savedBannerImage === undefined && Object.keys(caches).length === 0
-          ? undefined
-          : recall.imageCacheTtlMs(row));
+      const remainingImageTtlMs = recall.imageRemainingTtlMs(row, buf);
       const maxAgeSeconds = Math.floor(Math.min(60_000, remainingImageTtlMs ?? 60_000) / 1000);
       const staleWhileRevalidateSeconds =
         remainingImageTtlMs === undefined

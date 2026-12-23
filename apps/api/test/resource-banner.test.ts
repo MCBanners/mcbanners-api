@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, it } from "bun:test";
 import type { ResourceBannerData } from "@mcbanners/banner-renderer";
 import { registerRendererFonts } from "@mcbanners/banner-renderer";
 import { MemoryCache } from "@mcbanners/cache";
+import { type FetchFn, SpigotResourceClient } from "@mcbanners/external-clients";
 import { createFixtureAdapter, MC_STATUS_FIXTURES } from "@mcbanners/minecraft-status";
 import { type AppCaches, createApp } from "../src/app";
 import type { ResourceClients } from "../src/routes/resource-banner";
@@ -90,6 +91,27 @@ describe("GET /banner/resource/:platform/:id/isValid", () => {
     const body = (await res.json()) as { valid: boolean };
     expect(body.valid).toBe(false);
   });
+
+  it.each([401, 429, 500, "network", "schema"] as const)(
+    "preserves route status and body for mocked Spigot %s failure",
+    async (failure) => {
+      const fetchFn: FetchFn = async () => {
+        if (failure === "network") throw new Error("mock transport failure");
+        if (failure === "schema") return Response.json({ unexpected: true });
+        return new Response("upstream failure", { status: failure });
+      };
+      const client = new SpigotResourceClient({}, fetchFn);
+      const app = createApp(createFixtureAdapter(MC_STATUS_FIXTURES), { SPIGOT: client });
+
+      const valid = await app.request("/banner/resource/spigot/12345/isValid");
+      expect(valid.status).toBe(200);
+      expect(await valid.json()).toEqual({ valid: false });
+
+      const image = await app.request("/banner/resource/spigot/12345/banner.png");
+      expect(image.status).toBe(404);
+      expect(await image.text()).toBe("");
+    }
+  );
 
   it("returns { valid: false } for unknown platform", async () => {
     const res = await app.request("/banner/resource/unknown/12345/isValid");
@@ -281,13 +303,13 @@ describe("cache key deduplication", () => {
     expect(client.ids).toEqual(["SomePlugin"]);
   });
 
-  it("different query params produce separate cache entries", async () => {
+  it("different effective settings produce separate cache entries", async () => {
     const cache = new MemoryCache({ maxEntries: 100, ttlMs: 60_000 });
     const cachedApp = makeApp(clients, { resourceBannerImage: cache });
 
     await cachedApp.request("/banner/resource/spigot/12345/banner.png");
     await cachedApp.request(
-      "/banner/resource/spigot/12345/banner.png?background__template=OCEAN_DUSK"
+      "/banner/resource/spigot/12345/banner.png?resource_name__display=Different"
     );
     expect(cache.stats().sets).toBe(2);
   });
@@ -984,7 +1006,7 @@ describe("Modrinth resource route", () => {
 // ---------------------------------------------------------------------------
 
 describe("resource data cache", () => {
-  it("serves warm images before looking up cached source data", async () => {
+  it("reuses warm images after reading unchanged cached source data", async () => {
     const capturing = new CapturingResourceClient(FIXTURE_SPIGOT_FREE);
     const dataCache = new MemoryCache({ maxEntries: 100, ttlMs: 60_000 });
     const imageCache = new MemoryCache({ maxEntries: 100, ttlMs: 60_000 });
@@ -1004,7 +1026,7 @@ describe("resource data cache", () => {
     expect(second.status).toBe(200);
     expect(secondImage.equals(firstImage)).toBe(true);
     expect(capturing.ids).toEqual(["12345"]);
-    expect(dataCache.stats().hits).toBe(0);
+    expect(dataCache.stats().hits).toBe(1);
     expect(imageCache.stats().hits).toBe(1);
     expect(imageCache.stats().misses).toBe(1);
     expect(imageCache.stats().sets).toBe(1);
@@ -1013,7 +1035,12 @@ describe("resource data cache", () => {
   it("bounds cold and warm HTTP freshness by a near-expiry image", async () => {
     const dataCache = new MemoryCache({ maxEntries: 100, ttlMs: 60_000 });
     const imageCache = new MemoryCache({ maxEntries: 100, ttlMs: 60_000 });
-    const imageKey = "banner:resource:spigot:12345:png:";
+    let imageKey = "";
+    const setImage = imageCache.set.bind(imageCache);
+    imageCache.set = (key, value, ttlMs, byteEstimate) => {
+      imageKey = key;
+      setImage(key, value, ttlMs, byteEstimate);
+    };
     const getRemainingTtlMs = imageCache.getRemainingTtlMs.bind(imageCache);
     let imageRemainingTtlMs = 2_500;
     imageCache.getRemainingTtlMs = (key) =>
@@ -1064,7 +1091,28 @@ describe("resource data cache", () => {
     expect(capturing.ids).toEqual(["12345", "12345"]);
   });
 
-  it("marks an image no-store when its source changes during rendering", async () => {
+  it("reuses encoded output after a source refresh with unchanged renderer inputs", async () => {
+    const dataCache = new MemoryCache({ maxEntries: 100, ttlMs: 60_000 });
+    const imageCache = new MemoryCache({ maxEntries: 100, ttlMs: 60_000 });
+    const cachedApp = makeApp(
+      { SPIGOT: new FixtureResourceClient(FIXTURE_SPIGOT_FREE) },
+      {
+        resourceData: dataCache,
+        resourceBannerImage: imageCache
+      }
+    );
+    const first = await cachedApp.request("/banner/resource/spigot/12345/banner.png");
+    const firstImage = Buffer.from(await first.arrayBuffer());
+    dataCache.set("resource:spigot:12345", { ...FIXTURE_SPIGOT_FREE });
+    const refreshed = await cachedApp.request("/banner/resource/spigot/12345/banner.png");
+    const refreshedImage = Buffer.from(await refreshed.arrayBuffer());
+
+    expect(refreshedImage.equals(firstImage)).toBe(true);
+    expect(imageCache.stats().sets).toBe(1);
+    expect(imageCache.stats().hits).toBe(1);
+  });
+
+  it("returns the rendered snapshot without caching when its source changes during rendering", async () => {
     const sourceKey = "resource:spigot:12345";
     const replacement = {
       ...FIXTURE_SPIGOT_FREE,
@@ -1082,6 +1130,12 @@ describe("resource data cache", () => {
       return freshness;
     };
     const imageCache = new MemoryCache({ maxEntries: 100, ttlMs: 60_000 });
+    let imageKey = "";
+    const setImage = imageCache.set.bind(imageCache);
+    imageCache.set = (key, value, ttlMs, byteEstimate) => {
+      imageKey = key;
+      setImage(key, value, ttlMs, byteEstimate);
+    };
     const cachedApp = makeApp(
       {
         SPIGOT: {
@@ -1098,7 +1152,25 @@ describe("resource data cache", () => {
 
     expect(response.status).toBe(200);
     expect(response.headers.get("Cache-Control")).toBe("no-store");
-    expect(imageCache.get<Buffer>("banner:resource:spigot:12345:png:")).toBeUndefined();
+    expect((await response.arrayBuffer()).byteLength).toBeGreaterThan(0);
+    expect(imageCache.get<Buffer>(imageKey)).toBeUndefined();
+  });
+
+  it("returns a valid no-store image when the source cache cannot admit its snapshot", async () => {
+    const dataCache = new MemoryCache({ maxEntries: 100, ttlMs: 60_000 });
+    dataCache.set = () => undefined;
+    const imageCache = new MemoryCache({ maxEntries: 100, ttlMs: 60_000 });
+    const cachedApp = makeApp(
+      { SPIGOT: new FixtureResourceClient(FIXTURE_SPIGOT_FREE) },
+      { resourceData: dataCache, resourceBannerImage: imageCache }
+    );
+
+    const response = await cachedApp.request("/banner/resource/spigot/12345/banner.png");
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect((await response.arrayBuffer()).byteLength).toBeGreaterThan(0);
+    expect(imageCache.stats().sets).toBe(0);
   });
 
   it("data cache hit avoids second upstream client call", async () => {
@@ -1116,7 +1188,25 @@ describe("resource data cache", () => {
     expect(dataCache.stats().sets).toBe(1);
   });
 
-  it("null resource data is not cached", async () => {
+  it("briefly caches an authoritative missing resource", async () => {
+    const capturing = new CapturingResourceClient(null);
+    const classified = Object.assign(capturing, {
+      lookupResourceBannerData: async (id: string) => {
+        capturing.ids.push(id);
+        return { kind: "absent" as const };
+      }
+    });
+    const dataCache = new MemoryCache({ maxEntries: 100, ttlMs: 60_000 });
+    const cachedApp = makeApp({ SPIGOT: classified }, { resourceData: dataCache });
+
+    await cachedApp.request("/banner/resource/spigot/missing/banner.png");
+    await cachedApp.request("/banner/resource/spigot/missing/banner.png");
+
+    expect(capturing.ids).toEqual(["missing"]);
+    expect(dataCache.stats().sets).toBe(1);
+  });
+
+  it("does not cache an unclassified null source result", async () => {
     const capturing = new CapturingResourceClient(null);
     const dataCache = new MemoryCache({ maxEntries: 100, ttlMs: 60_000 });
     const cachedApp = makeApp({ SPIGOT: capturing }, { resourceData: dataCache });

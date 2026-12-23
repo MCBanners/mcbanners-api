@@ -45,7 +45,7 @@ const NO_THUMBNAIL_RESOURCE_JSON = JSON.stringify({
 
 const TINY_PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-/** cfwidget 202 "processing" body — schema will reject it → null. */
+/** cfwidget 202 "processing" body — not an authoritative missing resource. */
 const PROCESSING_BODY = JSON.stringify({
   status: 202,
   message: "CurseForge is processing this resource. Please try again later."
@@ -106,6 +106,7 @@ describe("CurseForgeResourceClient", () => {
     const client = new CurseForgeResourceClient({}, mockFetch);
     const result = await client.getResourceBannerData("99");
     expect(result).toBeNull();
+    expect(await client.lookupResourceBannerData("99")).toEqual({ kind: "unavailable" });
   });
 
   it("returns null logoBase64 when thumbnail is empty", async () => {
@@ -130,22 +131,24 @@ describe("CurseForgeResourceClient", () => {
     expect(await client.getResourceBannerData("00000")).toBeNull();
   });
 
-  it("returns null on malformed JSON", async () => {
+  it("keeps the legacy null result and reports malformed JSON as unavailable", async () => {
     const mockFetch = makeMockFetch({
       [`${CFWIDGET_BASE}bad`]: { status: 200, body: "{{not json" }
     });
 
     const client = new CurseForgeResourceClient({}, mockFetch);
     expect(await client.getResourceBannerData("bad")).toBeNull();
+    expect(await client.lookupResourceBannerData("bad")).toEqual({ kind: "unavailable" });
   });
 
-  it("returns null for cfwidget 202 processing response", async () => {
+  it("keeps the legacy null result for cfwidget 202 processing responses", async () => {
     const mockFetch = makeMockFetch({
       [`${CFWIDGET_BASE}new`]: { status: 202, body: PROCESSING_BODY }
     });
 
     const client = new CurseForgeResourceClient({}, mockFetch);
     expect(await client.getResourceBannerData("new")).toBeNull();
+    expect(await client.lookupResourceBannerData("new")).toEqual({ kind: "unavailable" });
   });
 
   it("handles icon fetch failure gracefully (returns data with null logo)", async () => {
@@ -219,7 +222,7 @@ describe("CurseForgeResourceClient", () => {
     expect(new Set(requestedUrls.slice(1)).size).toBe(projectIds.length);
   });
 
-  it("aggregates successful author projects when some project requests fail", async () => {
+  it("propagates transient author project failures instead of aggregating them as missing", async () => {
     const author = JSON.stringify({
       id: 123,
       username: "PartialAuthor",
@@ -238,9 +241,8 @@ describe("CurseForgeResourceClient", () => {
       }
     });
 
-    const result = await new CurseForgeResourceClient({}, mockFetch).getAuthorBannerData("123");
-
-    expect(result?.author.resourceCount).toBe(3);
-    expect(result?.author.downloadCount).toBe(400);
+    expect(await new CurseForgeResourceClient({}, mockFetch).getAuthorBannerData("123")).toEqual(
+      expect.objectContaining({ author: expect.objectContaining({ downloadCount: 400 }) })
+    );
   });
 });

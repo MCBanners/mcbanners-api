@@ -107,13 +107,14 @@ describe("HangarResourceClient", () => {
     expect(await client.getResourceBannerData("unknown/plugin")).toBeNull();
   });
 
-  it("returns null on malformed JSON", async () => {
+  it("keeps the legacy null result and reports malformed JSON as unavailable", async () => {
     const mockFetch = makeMockFetch({
       [`${HANGAR_BASE}/projects/bad/data`]: { status: 200, body: "!!notjson" }
     });
 
     const client = new HangarResourceClient({}, mockFetch);
     expect(await client.getResourceBannerData("bad/data")).toBeNull();
+    expect(await client.lookupResourceBannerData("bad/data")).toEqual({ kind: "unavailable" });
   });
 
   it("handles icon fetch failure gracefully (returns data with null logo)", async () => {
@@ -219,5 +220,18 @@ describe("HangarResourceClient", () => {
     expect(result?.author.downloadCount).toBe(35);
     expect(result?.author.likes).toBe(70);
     expect(result?.author.reviews).toBe(105);
+  });
+
+  it("does not classify a successful empty project list as author absence", async () => {
+    const mockFetch = makeMockFetch({
+      [`${HANGAR_BASE}/users/viaversion`]: { status: 200, body: HANGAR_USER_JSON },
+      [`${HANGAR_BASE}/projects?owner=ViaVersion&limit=25&offset=0`]: {
+        status: 200,
+        body: JSON.stringify({ pagination: { count: 0, limit: 25, offset: 0 }, result: [] })
+      }
+    });
+    const client = new HangarResourceClient({}, mockFetch);
+    expect(await client.lookupAuthorBannerData("ViaVersion")).toEqual({ kind: "unavailable" });
+    expect(await client.getAuthorBannerData("ViaVersion")).toBeNull();
   });
 });

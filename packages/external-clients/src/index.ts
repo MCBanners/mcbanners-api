@@ -9,7 +9,13 @@ export { type FetchFn, fetchImageBase64, fetchJson, type HttpClientOptions } fro
 export { ModrinthResourceClient } from "./modrinth-client";
 export { OreResourceClient } from "./ore-client";
 export { PolymartResourceClient, PolymartTeamClient } from "./polymart-client";
-export type { AuthorClient, MemberClient, ResourceClient, TeamClient } from "./resource-client";
+export type {
+  AuthorClient,
+  ClientLookupResult,
+  MemberClient,
+  ResourceClient,
+  TeamClient
+} from "./resource-client";
 export {
   normalizeResourceId,
   normalizeResourcePlatform,

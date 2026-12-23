@@ -4,8 +4,22 @@ import type {
   TeamBannerData
 } from "@mcbanners/banner-renderer";
 import { z } from "zod";
-import { type FetchFn, fetchImageBase64, fetchJson, type HttpClientOptions } from "./http-client";
-import type { AuthorClient, ResourceClient, TeamClient } from "./resource-client";
+import {
+  type FetchFn,
+  fetchImageBase64,
+  fetchJsonLookup,
+  type HttpClientOptions
+} from "./http-client";
+import {
+  type AuthorClient,
+  absent,
+  type ClientLookupResult,
+  found,
+  legacyValue,
+  type ResourceClient,
+  type TeamClient,
+  unavailable
+} from "./resource-client";
 import { normalizeResourceId } from "./resource-id";
 
 const POLYMART_BASE_URL = "https://api.polymart.org/v1/";
@@ -99,14 +113,20 @@ export class PolymartResourceClient implements ResourceClient, AuthorClient, Tea
   ) {}
 
   async getResourceBannerData(id: string): Promise<ResourceBannerData | null> {
+    return legacyValue(await this.lookupResourceBannerData(id));
+  }
+
+  async lookupResourceBannerData(id: string): Promise<ClientLookupResult<ResourceBannerData>> {
     const resourceId = normalizeResourceId("POLYMART", id);
-    const data = await fetchJson(
+    const lookup = await fetchJsonLookup(
       `${POLYMART_BASE_URL}getResourceInfo/?resource_id=${encodeURIComponent(resourceId)}`,
       PolymartResourceSchema,
       this.options,
       this.fetchFn
     );
-    if (data === null) return null;
+    if (lookup.kind === "absent") return absent;
+    if (lookup.kind !== "found") return unavailable;
+    const data = lookup.data;
 
     const r = data.response.resource;
     const isPremium = r.price !== 0;
@@ -115,7 +135,7 @@ export class PolymartResourceClient implements ResourceClient, AuthorClient, Tea
       ? await fetchImageBase64(r.thumbnailURL, this.options, this.fetchFn)
       : null;
 
-    return {
+    return found({
       resource: {
         name: r.title,
         logoBase64: logoBase64 ?? null,
@@ -128,27 +148,33 @@ export class PolymartResourceClient implements ResourceClient, AuthorClient, Tea
       },
       author: { name: r.owner.name },
       backend: "POLYMART"
-    };
+    });
   }
 
   async getAuthorBannerData(id: string): Promise<AuthorBannerData | null> {
+    return legacyValue(await this.lookupAuthorBannerData(id));
+  }
+
+  async lookupAuthorBannerData(id: string): Promise<ClientLookupResult<AuthorBannerData>> {
     const authorId = normalizeResourceId("POLYMART", id);
-    const data = await fetchJson(
+    const lookup = await fetchJsonLookup(
       `${POLYMART_BASE_URL}getAccountInfo/?user_id=${encodeURIComponent(authorId)}`,
       PolymartAuthorSchema,
       this.options,
       this.fetchFn
     );
-    if (data === null) return null;
+    if (lookup.kind === "absent") return absent;
+    if (lookup.kind !== "found") return unavailable;
+    const data = lookup.data;
 
     const author = data.response.user ?? data.response.team;
-    if (author === undefined) return null;
+    if (author === undefined) return unavailable;
 
     const logoBase64 = author.profilePictureURL
       ? await fetchImageBase64(author.profilePictureURL, this.options, this.fetchFn)
       : null;
 
-    return {
+    return found({
       author: {
         name: author.username,
         resourceCount: author.statistics.resourceCount,
@@ -158,27 +184,33 @@ export class PolymartResourceClient implements ResourceClient, AuthorClient, Tea
         reviews: author.statistics.resourceRatings
       },
       backend: "POLYMART"
-    };
+    });
   }
 
   async getTeamBannerData(id: string): Promise<TeamBannerData | null> {
+    return legacyValue(await this.lookupTeamBannerData(id));
+  }
+
+  async lookupTeamBannerData(id: string): Promise<ClientLookupResult<TeamBannerData>> {
     const teamId = normalizeResourceId("POLYMART", id);
-    const data = await fetchJson(
+    const lookup = await fetchJsonLookup(
       `${POLYMART_BASE_URL}getAccountInfo/?team_id=${encodeURIComponent(teamId)}`,
       PolymartAuthorSchema,
       this.options,
       this.fetchFn
     );
-    if (data === null) return null;
+    if (lookup.kind === "absent") return absent;
+    if (lookup.kind !== "found") return unavailable;
+    const data = lookup.data;
 
     const team = data.response.team ?? data.response.user;
-    if (team === undefined) return null;
+    if (team === undefined) return unavailable;
 
     const logoBase64 = team.profilePictureURL
       ? await fetchImageBase64(team.profilePictureURL, this.options, this.fetchFn)
       : null;
 
-    return {
+    return found({
       team: {
         name: team.username,
         logoBase64,
@@ -187,7 +219,7 @@ export class PolymartResourceClient implements ResourceClient, AuthorClient, Tea
         resourceRatings: team.statistics.resourceRatings,
         resourceAverageRating: team.statistics.resourceAverageRating
       }
-    };
+    });
   }
 }
 

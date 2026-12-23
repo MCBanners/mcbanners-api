@@ -25,6 +25,16 @@ export interface AppCaches {
   mcStatus?: MemoryCache;
   /** In-memory cache for rendered banner image Buffers (TTL 60 s). */
   bannerImage?: MemoryCache;
+  /** Shared content-addressed cache for direct and saved rendered banners. */
+  bannerRenderImage?: MemoryCache;
+  /** Per-family content-addressed caches shared by direct and saved routes. */
+  bannerRenderImages?: {
+    readonly server?: MemoryCache;
+    readonly resource?: MemoryCache;
+    readonly author?: MemoryCache;
+    readonly member?: MemoryCache;
+    readonly team?: MemoryCache;
+  };
   /** In-memory cache for marketplace resource data responses (TTL 900 s). */
   resourceData?: MemoryCache;
   /** In-memory cache for rendered resource banner image Buffers (TTL 300 s). */
@@ -183,29 +193,59 @@ export const createApp = (
   app.route("/banner/svc", createServiceCompatRoute());
 
   // Public compatibility route — matches legacy banner-api GET /server/:host/:port/...
-  app.route("/banner/server", createServerBannerRoute(mcAdapter, caches?.bannerImage));
+  const sharedBannerImageCache = caches?.bannerRenderImage;
+  const renderImageCaches = caches?.bannerRenderImages;
+  app.route(
+    "/banner/server",
+    createServerBannerRoute(
+      mcAdapter,
+      renderImageCaches?.server ?? sharedBannerImageCache ?? caches?.bannerImage
+    )
+  );
 
   // Internal dev alias (not part of the public API contract)
-  app.route("/server", createServerBannerRoute(mcAdapter, caches?.bannerImage));
+  app.route(
+    "/server",
+    createServerBannerRoute(
+      mcAdapter,
+      renderImageCaches?.server ?? sharedBannerImageCache ?? caches?.bannerImage
+    )
+  );
 
   app.route(
     "/banner/resource",
-    createResourceBannerRoute(resourceClients, caches?.resourceBannerImage, caches?.resourceData)
+    createResourceBannerRoute(
+      resourceClients,
+      renderImageCaches?.resource ?? sharedBannerImageCache ?? caches?.resourceBannerImage,
+      caches?.resourceData
+    )
   );
 
   app.route(
     "/banner/author",
-    createAuthorBannerRoute(authorClients ?? {}, caches?.authorData, caches?.authorBannerImage)
+    createAuthorBannerRoute(
+      authorClients ?? {},
+      caches?.authorData,
+      renderImageCaches?.author ?? sharedBannerImageCache ?? caches?.authorBannerImage
+    )
   );
 
   app.route(
     "/banner/member",
-    createMemberBannerRoute(memberClients ?? {}, caches?.memberData, caches?.memberBannerImage)
+    createMemberBannerRoute(
+      memberClients ?? {},
+      caches?.memberData,
+      renderImageCaches?.member ?? sharedBannerImageCache ?? caches?.memberBannerImage
+    )
   );
 
   app.route(
     "/banner/team",
-    createTeamBannerRoute(teamClients ?? {}, caches?.teamData, caches?.teamBannerImage)
+    createTeamBannerRoute(
+      teamClients ?? {},
+      caches?.teamData,
+      renderImageCaches?.team ?? sharedBannerImageCache ?? caches?.teamBannerImage
+    )
   );
 
   if (repositories?.savedBanners === null) {
@@ -223,6 +263,8 @@ export const createApp = (
         {
           ...(caches?.savedBannerData && { savedBannerData: caches.savedBannerData }),
           ...(caches?.savedBannerImage && { savedBannerImage: caches.savedBannerImage }),
+          ...(sharedBannerImageCache && { bannerRenderImage: sharedBannerImageCache }),
+          ...(renderImageCaches && { bannerRenderImages: renderImageCaches }),
           ...(caches?.savedBannerImageTtl && {
             savedBannerImageTtl: caches.savedBannerImageTtl
           }),

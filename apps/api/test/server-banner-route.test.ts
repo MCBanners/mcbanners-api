@@ -140,7 +140,7 @@ describe("GET /banner/server/:host/:port/isValid", () => {
 // ---------------------------------------------------------------------------
 
 describe("GET /banner/server/:host/:port/banner.png", () => {
-  it("serves a warm image before calling the cached Minecraft adapter", async () => {
+  it("reuses a content-addressed image with unchanged cached server data", async () => {
     let calls = 0;
     const countingAdapter = {
       getStatus: async (host: string, port: number) => {
@@ -161,7 +161,7 @@ describe("GET /banner/server/:host/:port/banner.png", () => {
     expect(first.status).toBe(200);
     expect(secondImage.equals(firstImage)).toBe(true);
     expect(calls).toBe(1);
-    expect(mcStatus.stats().hits).toBe(0);
+    expect(mcStatus.stats().hits).toBe(1);
     expect(bannerImage.stats().hits).toBe(1);
   });
 
@@ -594,5 +594,26 @@ describe("Cache key normalization", () => {
     const s = cache.stats();
     expect(s.sets).toBe(1);
     expect(s.evictions).toBe(0); // rendered PNG is well under 10 MB
+  });
+
+  it("returns a valid no-store snapshot when server status changes during rendering", async () => {
+    const status = await adapter.getStatus("mc.hypixel.net", 25565);
+    if (status === null) throw new Error("Expected fixture server status");
+    const sourceToken = Symbol("render-source");
+    const replacementToken = Symbol("replacement-source");
+    const imageCache = new MemoryCache({ ttlMs: 60_000, maxEntries: 100 });
+    const changingAdapter = {
+      getStatus: async () => status,
+      getStatusWithFreshness: async () => ({ value: status, token: sourceToken }),
+      getStatusCacheFreshness: () => ({ token: replacementToken, remainingTtlMs: 60_000 })
+    };
+    const appWithCache = createApp(changingAdapter, {}, { bannerImage: imageCache });
+
+    const response = await appWithCache.request("/banner/server/mc.hypixel.net/25565/banner.png");
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect((await response.arrayBuffer()).byteLength).toBeGreaterThan(0);
+    expect(imageCache.stats().sets).toBe(0);
   });
 });
